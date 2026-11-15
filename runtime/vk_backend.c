@@ -781,6 +781,7 @@ static int vk_be_device_text(char *buf, size_t n) {
 
 const GfxBackend gfx_vulkan_backend = {
     .name = "vulkan",
+    .window_api = GFX_WINDOW_VULKAN,
     .pool_init = vk_be_pool_init,
     .pool_fini = vk_be_pool_fini,
     .pool_map_virtual = vk_be_pool_map_virtual,

@@ -29,6 +29,7 @@ int gfx_window_exiting(void);                              // an exit released t
 int gfx_window_closing(void);                              // the exit has started: the swapchain and the present passes are being freed
 int gfx_window_dirty(void);                                // the window changed size since the last take; leaves the mark
 int gfx_window_take_dirty(void);                           // the window changed size since the last call; clears the mark
+void gfx_window_settings_live(void (*backend)(int first)); // the present path: apply a settings change (gfx_window.c)
 // The rectangle {x, y, w, h} a cw x ch picture is presented in inside a dw x dh image (DKB_ASPECT); the rest is black.
 void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]);
 #ifdef __APPLE__
@@ -166,8 +167,11 @@ typedef struct {
 } GfxExecFrame;
 enum { GFX_TOOL_PREPARE_SHADERS, GFX_TOOL_TRANSLATE_SHADERS, GFX_TOOL_WARM_SHADERS, GFX_TOOL_WARM_SHADERS_IF_NEEDED };   // GfxBackend.shader_tool
 enum { GFX_SPLASH_START, GFX_SPLASH_GUEST };                                            // GfxBackend.splash
+// GfxBackend.window_api: what the window system makes the window for. NONE opens no window (null back end).
+enum { GFX_WINDOW_NONE, GFX_WINDOW_VULKAN, GFX_WINDOW_METAL };
 typedef struct {
     const char *name;
+    int window_api;                 // GFX_WINDOW_*: gfx_window_sdl.c picks the SDL window flag and library by it
     // ---- guest side: called by the NVN front end (nvn_api_*.c, nvn_ext.c) on guest threads.
     int  (*pool_init)(pool_t *p);                          // 0 fails MemoryPoolInitialize
     void (*pool_fini)(pool_t *p);

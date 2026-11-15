@@ -164,6 +164,7 @@ static int null_device_text(char *buf, size_t n) {
 
 const GfxBackend gfx_null_backend = {
     .name = "null",
+    .window_api = GFX_WINDOW_NONE,
     .pool_init = null_pool_init,
     .pool_fini = null_pool_fini,
     .pool_map_virtual = null_pool_map_virtual,

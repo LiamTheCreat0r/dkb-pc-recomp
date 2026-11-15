@@ -84,23 +84,15 @@ static VkBuffer g_th_buf;
 static VmaAllocation g_th_alloc;
 static uint8_t *g_th_ptr;
 
-// Present path (g_pl held): a settings change (cfg_version) reaches the window thread, which applies a changed size or
-// fullscreen; a changed DKB_VK_PRESENT rebuilds the swapchain at this present.
-static void window_settings_live(void) {
-    static unsigned seen;
-    static int started;
+// Present path (g_pl held), from gfx_window_settings_live on a settings change: a changed DKB_VK_PRESENT rebuilds the
+// swapchain at this present.
+static void present_setting_live(int first) {
     static char present[16];   // the DKB_VK_PRESENT the swapchain was made with
-    unsigned v = cfg_version();
-    if (started && v == seen) return;
-    seen = v;
-    res_fov_live();
     const char *e = cfg_value("DKB_VK_PRESENT");
-    if (!started || strncmp(e, present, sizeof present - 1)) {
+    if (first || strncmp(e, present, sizeof present - 1)) {
         snprintf(present, sizeof present, "%s", e);
-        if (started) gfx_window_mark_dirty();
+        if (!first) gfx_window_mark_dirty();
     }
-    if (started) gfx_window_apply_settings();
-    started = 1;
 }
 
 // ---- swapchain
@@ -576,7 +568,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (cy < 0) cy = 0;
     if (cx + cw > w) cw = w - cx;
     if (cy + ch > h) ch = h - cy;
-    if (!plain) window_settings_live();
+    if (!plain) gfx_window_settings_live(present_setting_live);
     // The menu overlay: laid out before recording (its first frame starts the ImGui back end and uploads the font)
     const char *menu_shot = shot;
     MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue,

@@ -1,7 +1,7 @@
 // The SDL3 back end of the window (gfx_wsys.h), for hosts without Win32: the window on a thread of its own that also
 // runs SDL's event loop, F11 fullscreen (borderless, the desktop's mode), the settings DKB_WINDOW_SIZE and
-// DKB_FULLSCREEN, the display's refresh rate, focus, the Vulkan surface. The swapchain and the present are
-// vk_present.c's. Keyboard and mouse events go to input_sdl.c and to the menu (ui/menu_sdl.cpp).
+// DKB_FULLSCREEN, the display's refresh rate, focus, the Vulkan surface or (macOS, DKB_GPU=metal) the Metal view and
+// its CAMetalLayer. The swapchain or drawable and the present are the back end's (vk_present.c, mtl_present.m). Keyboard and mouse events go to input_sdl.c and to the menu (ui/menu_sdl.cpp).
 //
 // SDL wants its video calls on the thread that initialised video, so this thread does them all: the others hand it
 // work through run_on_window (a user event and a wait) or post a user event. Video is initialised before the window
@@ -19,6 +19,9 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#ifdef __APPLE__
+#include <SDL3/SDL_metal.h>
+#endif
 
 #include "cfg.h"
 #include "gfx.h"
@@ -258,8 +261,8 @@ static void video_init(void) {
     g_video_ok = SDL_Init(SDL_INIT_VIDEO);
     if (!g_video_ok) rt_log("gfx: SDL video init failed (%s)", SDL_GetError());
     // SDL's Vulkan queries need its Vulkan loader, which a window would load at creation: the instance and the device
-    // are made before the window.
-    else if (!SDL_Vulkan_LoadLibrary(NULL)) {
+    // are made before the window. A Metal window needs no loader.
+    else if (gfx_backend()->window_api != GFX_WINDOW_METAL && !SDL_Vulkan_LoadLibrary(NULL)) {
         rt_log("gfx: SDL cannot load Vulkan (%s)", SDL_GetError());
         g_video_ok = 0;
     } else {
@@ -349,7 +352,8 @@ static void open_window(void *arg) {
     (void)arg;
     int w, h;
     gfx_cfg_window_size(&w, &h);
-    g_win = SDL_CreateWindow("DKB Recomp", w, h, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_WindowFlags api = gfx_backend()->window_api == GFX_WINDOW_METAL ? SDL_WINDOW_METAL : SDL_WINDOW_VULKAN;
+    g_win = SDL_CreateWindow("DKB Recomp", w, h, api | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!g_win) {
         rt_log("gfx: SDL_CreateWindow failed (%s)", SDL_GetError());
         return;
@@ -391,6 +395,37 @@ VkSurfaceKHR wsys_surface(VkInstance inst) {
     run_on_window(make_surface, &r);
     return r.surface;
 }
+
+#ifdef __APPLE__
+// The Metal back end's layer (mtl_present.m): SDL makes a view over the window's content with a CAMetalLayer behind it.
+// Both calls are Cocoa calls, so they run on the window thread.
+static SDL_MetalView g_metal_view;
+
+static void make_metal_view(void *arg) {
+    void **layer = arg;
+    if (!g_metal_view) g_metal_view = SDL_Metal_CreateView(g_win);
+    if (!g_metal_view) rt_log("gfx: SDL_Metal_CreateView failed (%s)", SDL_GetError());
+    *layer = g_metal_view ? SDL_Metal_GetLayer(g_metal_view) : NULL;
+}
+
+void *wsys_metal_layer(void) {
+    void *layer = NULL;
+    if (g_win) run_on_window(make_metal_view, &layer);
+    return layer;
+}
+
+static void drop_metal_view(void *arg) {
+    (void)arg;
+    if (g_metal_view) SDL_Metal_DestroyView(g_metal_view);
+    g_metal_view = NULL;
+}
+
+void wsys_metal_release(void) {
+    if (g_win) run_on_window(drop_metal_view, NULL);
+}
+
+void wsys_on_window(void (*fn)(void *arg), void *arg) { run_on_window(fn, arg); }
+#endif
 
 typedef struct { int w, h; } ClientSize;
 

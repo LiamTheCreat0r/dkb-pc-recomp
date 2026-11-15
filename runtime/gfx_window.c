@@ -9,7 +9,7 @@
 //
 // The in-game menu (ui/menu.h) draws over the game image in the back end's present, after its blit. The window's size
 // and fullscreen state are the settings DKB_WINDOW_SIZE and DKB_FULLSCREEN, which the back end applies at start and
-// whenever a cfg_set changes them (window_settings_live -> gfx_window_apply_settings).
+// whenever a cfg_set changes them (gfx_window_settings_live -> gfx_window_apply_settings).
 //
 // Focus and vsync behaviour from MacNativeGames, games/totk/runtime/frontend.m:88-97, 175-176, 350-352
 // (https://github.com/ly05010419/MacNativeGames @ b75be8cfa704df3701e86130c8ced268e79d6b11, MIT, Copyright (c) 2026
@@ -22,6 +22,7 @@
 #include "fs.h"
 #include "gfx.h"
 #include "gfx_wsys.h"
+#include "host.h"
 #include "input.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
@@ -43,6 +44,22 @@ int gfx_window_closing(void) { return gfx_window_exiting() != 0; }
 // gfx_window_take_dirty), so a resize seen while the window is minimised still rebuilds after the restore.
 int gfx_window_dirty(void) { return plat_cas32(&g_dirty, 0, 0) != 0; }
 int gfx_window_take_dirty(void) { return plat_xchg32(&g_dirty, 0); }
+
+// The back end's present path, under its present lock: a settings change (cfg_version) reaches the camera's field of
+// view and the window thread, which applies a changed size or fullscreen. backend (may be NULL) runs between the two
+// with first = 1 at the first call and 0 after a change, for the back end's own settings (vk_present.c:
+// DKB_VK_PRESENT). The first call only reads the settings: the window was made with them.
+void gfx_window_settings_live(void (*backend)(int first)) {
+    static unsigned seen;
+    static int started;
+    unsigned v = cfg_version();
+    if (started && v == seen) return;
+    seen = v;
+    res_fov_live();
+    if (backend) backend(!started);
+    if (started) gfx_window_apply_settings();
+    started = 1;
+}
 
 // The window gained or lost the focus: the game hears it as nn::oe's focus state and a notification message.
 void gfx_window_focus_changed(int in) {
