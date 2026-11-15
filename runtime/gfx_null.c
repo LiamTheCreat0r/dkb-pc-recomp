@@ -25,13 +25,16 @@ GfxStats gfx_stats(void) {
     return s;
 }
 
-// DKB_GPU=null|vulkan, default vulkan (rt_config); chosen once.
+// DKB_GPU=null|vulkan|metal, default vulkan (rt_config; main.c accepts metal on macOS only); chosen once.
 const GfxBackend *gfx_backend(void) {
     static const GfxBackend *chosen;
     const GfxBackend *b = __atomic_load_n(&chosen, __ATOMIC_ACQUIRE);
     if (b) return b;
     const char *gpu = rt_config()->gpu;
     b = gpu && !strcmp(gpu, "null") ? &gfx_null_backend : &gfx_vulkan_backend;
+#ifdef __APPLE__
+    if (gpu && !strcmp(gpu, "metal")) b = &gfx_metal_backend;
+#endif
     __atomic_store_n(&chosen, b, __ATOMIC_RELEASE);
     return b;
 }

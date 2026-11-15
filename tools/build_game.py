@@ -138,8 +138,10 @@ if DARWIN:
     # @executable_path first lets a release ship its own MoltenVK.
     LINK_FLAGS = ["'-Wl,-rpath,@executable_path'", "'-Wl,-rpath,/opt/homebrew/lib'", "'-L/opt/homebrew/lib'"]
     # CoreFoundation: plat_ui_language and plat_user_locale read the system's preferred languages and locale from it.
+    # Metal, QuartzCore and Foundation: the Metal back end (runtime/mtl_*.m, DKB_GPU=metal).
     LINK_LIBS = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd', '-lc++', '-lm',
-                 '-framework', 'CoreFoundation']
+                 '-framework', 'CoreFoundation', '-framework', 'Metal', '-framework', 'QuartzCore',
+                 '-framework', 'Foundation']
     VMA_INCLUDE = ROOT / 'toolchain' / 'vma'   # Homebrew ships no vk_mem_alloc.h; the pinned copy is fetched there
 # Without a system vk_mem_alloc.h, the header the Windows release pins (tools/make_release.py, VMA 3.4.0) is fetched once
 # into toolchain/vma: one MIT header (THIRD_PARTY_NOTICES.md), checked against its hash.
@@ -299,8 +301,10 @@ RUNTIME = ROOT / 'runtime'   # --runtime: a copy of runtime/ lets a task build w
 def other_os(name):
     """A runtime file for another OS: Win32 ones (*_win.*, platform/win32.c, dkb.rc, RenHDrum's bridge) off Windows, the SDL window's
     (*_sdl.*), platform/linux.c and platform/darwin.c on Windows, platform/darwin.c on Linux. On Darwin
-    platform/darwin.c replaces both win32.c and linux.c."""
-    stem = name.rsplit('.', 1)[0]
+    platform/darwin.c replaces both win32.c and linux.c. Objective-C (*.m, the Metal back end) is Darwin's only."""
+    stem, _, ext = name.rpartition('.')
+    if ext in ('m', 'mm') and not DARWIN:
+        return True
     if WIN:
         return stem.endswith('_sdl') or name in ('linux.c', 'darwin.c')
     if DARWIN:
@@ -309,9 +313,9 @@ def other_os(name):
 
 
 def runtime_sources(skip=()):
-    """Every runtime/*.c, *.cpp, platform/*.c, *.rc, the in-game menu (ui/*.cpp) and Dear ImGui of this OS except the
-    names in skip, so a task adds a file without editing this script."""
-    pats = ('*.c', '*.cpp', 'platform/*.c', '*.rc', 'ui/*.cpp', 'third_party/imgui/*.cpp',
+    """Every runtime/*.c, *.cpp, *.m, platform/*.c, *.rc, the in-game menu (ui/*.cpp) and Dear ImGui of this OS except
+    the names in skip, so a task adds a file without editing this script."""
+    pats = ('*.c', '*.cpp', '*.m', 'platform/*.c', '*.rc', 'ui/*.cpp', 'third_party/imgui/*.cpp',
             'third_party/imgui/backends/*.cpp', 'third_party/renhdrum/*.c')
     found = sorted(p for pat in pats for p in RUNTIME.glob(pat) if p.name not in skip and not other_os(p.name))
     listing = RUNTIME / 'sources.txt'   # written by make_release.py: a release unpacked over an older one leaves
@@ -466,9 +470,10 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
         digest = h.hexdigest()[:16]
     for src in sources:
         o = runtime_object(out, src)
-        if digest and src.suffix in ('.c', '.cpp') and src.is_relative_to(RUNTIME):
+        if digest and src.suffix in ('.c', '.cpp', '.m') and src.is_relative_to(RUNTIME):
             lines.append(f'build {ninja_path(o)}: cc_rt {ninja_path(src)}')
             extra = f' -std=c++20 -I {cmd_path(RUNTIME / "third_party" / "eglantine")}' if src.suffix == '.cpp' else ''
+            extra += ' -fobjc-arc' if src.suffix == '.m' else ''
             lines.append(f'  rtflags = $rtflags{extra} -DRT_TREE_DIGEST=0x{digest}')
             rt.append(o)
             continue
@@ -479,6 +484,8 @@ def ninja_file(gen, out, mods, pool_depth, skip=(), prebuilt=False, runtime_lib=
             lines.append(f'build {ninja_path(o)}: cc_rt {ninja_path(src)}')
             if src.suffix == '.cpp':   # the Ampere lowering headers (runtime/third_party/eglantine) need C++20
                 lines.append(f'  rtflags = $rtflags -std=c++20 -I {cmd_path(RUNTIME / "third_party" / "eglantine")}')
+            elif src.suffix == '.m':   # the Metal back end's Objective-C uses ARC
+                lines.append('  rtflags = $rtflags -fobjc-arc')
         rt.append(o)
     objs['runtime'] = rt
     every = [o for v in objs.values() for o in v]

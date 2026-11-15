@@ -253,6 +253,13 @@ and blue picture with blocks, for a reason not found yet. As a workaround, on Mo
 replaced by a linear blit of their input (`vk_exec_draw.c` `mvk_upscale_blit`): the picture is right, without the game's
 reconstruction and sharpening. `DKB_MVK_UPSCALE_BLIT=0`runs the shaders instead.
 
+Metal back end (in progress, issue 151): `DKB_GPU=metal` selects a native Metal 4 back end (`runtime/mtl_*.m`,
+Objective-C with ARC, built on macOS only and linked with Metal, QuartzCore and Foundation). It needs macOS 26 or later
+on Apple silicon and ends the process with a message otherwise. So far it has the device, the Metal 4 queue and a
+present to the window's `CAMetalLayer` (SDL's Metal view): the replay is the null back end's, so the game runs and the
+window stays black. Shaders, pipelines, pools, textures and the replay of draws come in the next steps. MoltenVK
+(`DKB_GPU=vulkan`, the default) is unchanged and stays the default until the Metal back end matches it.
+
 ## Checks
 
 `.venv\Scripts\python tools\test.py` runs every check listed in `tests\manifest.toml` that this machine can run, and

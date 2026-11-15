@@ -1,0 +1,270 @@
+// The Metal back end's device and window side (DKB_GPU=metal, macOS 26 and later on Apple silicon): the Metal 4
+// device, command queue, command allocators, residency set and shared event; the window's CAMetalLayer, which SDL's
+// Metal view puts behind the window's content (gfx_window_sdl.c wsys_metal_layer); and the present. For now the replay
+// is the null back end's (mtl_backend.m), so each present clears the drawable to black: the game's picture comes with
+// the texture and replay work.
+//
+// The device, queue, allocator and residency set set-up and the Metal 4 order of a present (waitForDrawable before the
+// commit, then signalDrawable and present; the layer's own residency set on the queue) are ported from MacNativeGames'
+// d2r_gfx copy, games/totk/third_party/d2r_gfx/gfx/nvn/nvn_mtl.m, functions mtl_init and present_now
+// (https://github.com/ly05010419/MacNativeGames @ b75be8cfa704df3701e86130c8ced268e79d6b11, MIT, Copyright (c) 2026
+// jhaizhou; licence in games/totk/third_party/d2r_gfx/LICENSE).
+//
+// Threads: GfxBackend.present (a guest thread) only counts the frame and wakes the present thread ("mtl present"),
+// which starts the window at its first present, takes a drawable, records and commits. g_ml guards the present state
+// (the layer, the frame counter, the command buffers); window_start and exit_release also run under gfx_window.c's
+// start lock. Every Cocoa call on the layer goes to the window thread (wsys_on_window), as SDL's other video calls do.
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <Foundation/Foundation.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include "gfx.h"
+#include "gfx_wsys.h"
+#include "host.h"
+#include "mtl.h"
+#include "platform/platform.h"
+
+#define FRAMES 3   // command allocators and buffers in flight; frame k reuses the slot of frame k - FRAMES
+
+static id<MTLDevice> g_dev;
+static id<MTL4CommandQueue> g_q;
+static id<MTLResidencySet> g_res;                  // the back end's own resources (none yet besides the drawables)
+static id<MTL4CommandAllocator> g_alloc[FRAMES];
+static id<MTL4CommandBuffer> g_cb[FRAMES];
+static id<MTLSharedEvent> g_ev;                    // reaches frame k when the GPU has finished present k
+static CAMetalLayer *g_layer;                      // NULL before the start and after exit_release
+static int g_started, g_released;
+static uint64_t g_frame;                           // presents committed; g_ml
+static PlatRMutex g_ml;
+
+// The Metal 4 device, queue and per-frame objects; 0 (with a log line) when this Mac has none.
+static int device_init(void) {
+    if (g_dev) return 1;
+    if (@available(macOS 26.0, *)) {
+    } else {
+        rt_log("mtl: Metal 4 needs macOS 26 or later");
+        return 0;
+    }
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) {
+        rt_log("mtl: no Metal device");
+        return 0;
+    }
+    // The pools are to be wrapped without a copy (newBufferWithBytesNoCopy), which needs memory the CPU and GPU share.
+    if (!dev.hasUnifiedMemory || ![dev supportsFamily:MTLGPUFamilyMetal4]) {
+        rt_log("mtl: %s has no %s", dev.name.UTF8String, dev.hasUnifiedMemory ? "Metal 4 support" : "unified memory");
+        return 0;
+    }
+    NSError *err = nil;
+    MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
+    rd.label = @"dkb residency";
+    rd.initialCapacity = 64;
+    g_res = [dev newResidencySetWithDescriptor:rd error:&err];
+    if (!g_res) {
+        rt_log("mtl: residency set failed (%s)", err.localizedDescription.UTF8String);
+        return 0;
+    }
+    MTL4CommandQueueDescriptor *qd = [MTL4CommandQueueDescriptor new];
+    qd.label = @"dkb queue";
+    g_q = [dev newMTL4CommandQueueWithDescriptor:qd error:&err];
+    if (!g_q) {
+        rt_log("mtl: MTL4CommandQueue failed (%s)", err.localizedDescription.UTF8String);
+        return 0;
+    }
+    [g_q addResidencySet:g_res];
+    for (int i = 0; i < FRAMES; i++) {
+        MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+        ad.label = [NSString stringWithFormat:@"dkb present allocator %d", i];
+        g_alloc[i] = [dev newCommandAllocatorWithDescriptor:ad error:&err];
+        g_cb[i] = [dev newCommandBuffer];
+        if (!g_alloc[i] || !g_cb[i]) {
+            rt_log("mtl: command allocator %d failed (%s)", i, err ? err.localizedDescription.UTF8String : "no buffer");
+            return 0;
+        }
+    }
+    g_ev = [dev newSharedEvent];
+    g_ev.label = @"dkb present";
+    g_dev = dev;
+    rt_log("mtl: device %s, Metal 4, %.1f GB recommended working set", g_dev.name.UTF8String,
+           g_dev.recommendedMaxWorkingSetSize / 1073741824.0);
+    return 1;
+}
+
+// ---- the layer, on the window thread
+typedef struct { CAMetalLayer *layer; int w, h; } LayerSize;
+
+static void layer_setup(void *arg) {
+    LayerSize *s = arg;
+    s->layer.device = g_dev;
+    s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    s->layer.framebufferOnly = YES;      // the present only renders into it
+    s->layer.displaySyncEnabled = YES;   // each present waits for the display's refresh: no tearing ("fifo")
+    s->layer.drawableSize = CGSizeMake(s->w, s->h);
+}
+
+static void layer_size(void *arg) {
+    LayerSize *s = arg;
+    s->layer.drawableSize = CGSizeMake(s->w, s->h);
+}
+
+// The drawable follows the window's pixel size (g_ml held). The mark goes before the size is read: a resize meanwhile
+// keeps it, as vk_present.c create_swapchain does. 0 when the window has no area.
+static int layer_resize(void) {
+    gfx_window_take_dirty();
+    LayerSize s = {g_layer, 0, 0};
+    wsys_client_size(&s.w, &s.h);
+    if (s.w <= 0 || s.h <= 0) {
+        gfx_window_mark_dirty();
+        return 0;
+    }
+    CGSize now = g_layer.drawableSize;
+    if ((int)now.width != s.w || (int)now.height != s.h) wsys_on_window(layer_size, &s);
+    return 1;
+}
+
+void mtl_window_start(void) {
+    if (gfx_window_exiting() || g_started) return;   // the layer is gone for good, or already there
+    if (!device_init()) rt_fatal("gfx: DKB_GPU=metal needs a Metal 4 GPU (macOS 26 or later on Apple silicon); "
+                                 "see the mtl: lines above, or run without DKB_GPU=metal (MoltenVK)");
+    static int opened;
+    if (!opened && !(opened = wsys_open())) rt_fatal("gfx: window creation failed");
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)wsys_metal_layer();
+    if (!layer) rt_fatal("gfx: no Metal layer for the window");
+    plat_rmutex_lock(&g_ml);
+    gfx_window_take_dirty();   // the size below is the window's current one
+    LayerSize s = {layer, 0, 0};
+    wsys_client_size(&s.w, &s.h);
+    if (s.w <= 0 || s.h <= 0) s.w = s.h = 1;   // minimised at the start: the first present after the restore resizes
+    wsys_on_window(layer_setup, &s);
+    // The drawables live in the layer's own residency set: without it on the queue they are not resident (nvn_mtl.m
+    // present_now).
+    [g_q addResidencySet:layer.residencySet];
+    g_layer = layer;
+    g_started = 1;
+    plat_rmutex_unlock(&g_ml);
+    int cw = 0, ch = 0;
+    wsys_client_size(&cw, &ch);
+    rt_log("gfx: window %dx%d, Metal layer %dx%d BGRA8", cw, ch, s.w, s.h);
+}
+
+void mtl_window_resize(void) {
+    plat_rmutex_lock(&g_ml);
+    if (g_layer && !gfx_window_exiting()) layer_resize();
+    plat_rmutex_unlock(&g_ml);
+}
+
+const char *mtl_present_mode(void) {
+    if (g_released) return "none";
+    return g_started ? "fifo" : "";
+}
+
+// ---- present
+// Clears a drawable to black and presents it (g_ml held).
+static void present_frame(void) {
+    uint64_t next = g_frame + 1;
+    int slot = (int)(next % FRAMES);
+    // The slot's allocator and command buffer were last used by present next - FRAMES
+    if (next > FRAMES && ![g_ev waitUntilSignaledValue:next - FRAMES timeoutMS:5000]) {
+        rt_log("mtl: present %llu waited 5 s for the GPU; skipped", (unsigned long long)next);
+        return;
+    }
+    id<CAMetalDrawable> dr = [g_layer nextDrawable];   // nil after the layer's one-second timeout
+    if (!dr) return;
+    id<MTL4CommandBuffer> cb = g_cb[slot];
+    [g_alloc[slot] reset];
+    [g_q waitForDrawable:dr];
+    [cb beginCommandBufferWithAllocator:g_alloc[slot]];
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = dr.texture;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    [enc endEncoding];
+    [cb endCommandBuffer];
+    id<MTL4CommandBuffer> list[] = {cb};
+    [g_q commit:list count:1];
+    [g_q signalDrawable:dr];
+    [g_q signalEvent:g_ev value:next];
+    [dr present];
+    g_frame = next;
+}
+
+// One present (the present thread). Skipped while the window has no area; the resize mark stays for the restore.
+static void present_one(void) {
+    gfx_window_start();   // device, window and layer at the first present
+    plat_rmutex_lock(&g_ml);
+    if (!gfx_window_exiting() && g_layer) {
+        gfx_window_settings_live(NULL);
+        if (!wsys_minimized() && (!gfx_window_dirty() || layer_resize())) {
+            @autoreleasepool {
+                present_frame();
+            }
+        }
+    }
+    plat_rmutex_unlock(&g_ml);
+}
+
+static PlatMutex g_pm = PLAT_MUTEX_INIT;
+static PlatCond g_pcv = PLAT_COND_INIT;   // a present was queued or handled
+static uint64_t g_queued, g_handled;       // g_pm
+static int g_thread;
+
+static void present_main(void *arg) {
+    (void)arg;
+    plat_mutex_lock(&g_pm);
+    for (;;) {
+        while (g_handled == g_queued) plat_cond_wait(&g_pcv, &g_pm);
+        uint64_t upto = g_queued;   // presents queued meanwhile go out as this one
+        plat_mutex_unlock(&g_pm);
+        present_one();
+        plat_mutex_lock(&g_pm);
+        g_handled = upto;
+        plat_cond_broadcast(&g_pcv);
+    }
+}
+
+void mtl_present_queue(void) {
+    plat_mutex_lock(&g_pm);
+    if (!g_thread) {
+        if (!plat_thread_spawn(present_main, NULL, "mtl present", 0)) rt_fatal("mtl: cannot start the present thread");
+        g_thread = 1;
+    }
+    g_queued++;
+    plat_cond_broadcast(&g_pcv);
+    plat_mutex_unlock(&g_pm);
+}
+
+// ---- exit
+void mtl_exit_wait(void) {
+    plat_mutex_lock(&g_pm);
+    while (g_handled != g_queued) plat_cond_wait(&g_pcv, &g_pm);
+    plat_mutex_unlock(&g_pm);
+    plat_rmutex_lock(&g_ml);
+    uint64_t last = g_frame;
+    plat_rmutex_unlock(&g_ml);
+    if (g_ev && last && ![g_ev waitUntilSignaledValue:last timeoutMS:2000])
+        rt_log("mtl: the GPU did not finish present %llu within 2 s of the exit", (unsigned long long)last);
+}
+
+void mtl_exit_release(void) {
+    plat_rmutex_lock(&g_ml);
+    if (g_layer) {
+        [g_q removeResidencySet:g_layer.residencySet];
+        g_layer = nil;
+        wsys_metal_release();
+        g_released = 1;
+    }
+    plat_rmutex_unlock(&g_ml);
+}
+
+int mtl_device_text(char *buf, size_t n) {
+    if (!g_dev || !n) return 0;
+    NSString *os = [NSProcessInfo processInfo].operatingSystemVersionString;
+    int k = snprintf(buf, n, "GPU: %s, unified memory, %.1f GB recommended working set\nDriver: Metal 4, macOS %s\n",
+                     g_dev.name.UTF8String, g_dev.recommendedMaxWorkingSetSize / 1073741824.0, os.UTF8String);
+    return k > 0 && (size_t)k < n;
+}

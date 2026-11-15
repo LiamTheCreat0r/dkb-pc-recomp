@@ -225,7 +225,10 @@ typedef struct {
     void (*dump_request)(void);     // F9 in the game window: the frame dump of DKB_DUMP=key
 } GfxBackend;
 extern const GfxBackend gfx_null_backend, gfx_vulkan_backend;
-const GfxBackend *gfx_backend(void);                       // DKB_GPU=null|vulkan (default vulkan)
+#ifdef __APPLE__
+extern const GfxBackend gfx_metal_backend;                 // mtl_backend.m; macOS 26 (Metal 4) and later
+#endif
+const GfxBackend *gfx_backend(void);                       // DKB_GPU=null|vulkan|metal (default vulkan; metal: macOS)
 int gfx_shader_tool(int tool);                             // the chosen back end's shader_tool; main.c's --*-shaders modes
 
 // ---- NVN front end (nvn_procs.c)

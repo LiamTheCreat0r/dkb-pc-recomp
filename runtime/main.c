@@ -18,7 +18,7 @@
 //     --boot            run the game to the first NVN call
 //     --seconds S       run the game (implies --boot's start-up) until the world clock (game time since the loaded
 //                       save's first frame) passed S seconds, then exit 0 at that present
-//     --shot PNG        with --seconds: save that frame; env DKB_GPU=null|vulkan selects the back end
+//     --shot PNG        with --seconds: save that frame; env DKB_GPU=null|vulkan|metal (macOS) selects the back end
 //     (no mode)         run the game
 //
 // Also here: the runtime services the generated code calls besides rt_dispatch and rt_svc (rt_brk, rt_udf,
@@ -669,10 +669,16 @@ int main(int argc, char **argv) {
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("DKB_GPU")};
     portable_paths(&cfg);   // command-line paths below still win
-    if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan")) {
-        rt_logf("DKB_GPU must be null or vulkan, not '%s'\n", cfg.gpu);
+    if (cfg.gpu && strcmp(cfg.gpu, "null") && strcmp(cfg.gpu, "vulkan") && strcmp(cfg.gpu, "metal")) {
+        rt_logf("DKB_GPU must be null, vulkan or metal, not '%s'\n", cfg.gpu);
         return 2;
     }
+#ifndef __APPLE__
+    if (cfg.gpu && !strcmp(cfg.gpu, "metal")) {   // the Metal back end (mtl_*.m) is built on macOS only
+        rt_logf("DKB_GPU=metal is macOS only\n");
+        return 2;
+    }
+#endif
     const char *mode = NULL;
     for (int i = 1; i < argc; i++) {
         const char **path = !strcmp(argv[i], "--exefs") ? &cfg.exefs : !strcmp(argv[i], "--romfs") ? &cfg.romfs
