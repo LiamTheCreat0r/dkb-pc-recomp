@@ -62,11 +62,6 @@ static void mtl_nothing(void) {}
 
 static void mtl_boot_async(void) { rt_log("mtl: Metal back end: the replay is the null back end's, the window is black"); }
 
-static int mtl_shader_tool(int tool) {
-    (void)tool;
-    rt_logf("the shader tools are not on the Metal back end yet: run them without DKB_GPU=metal\n");
-    return 1;
-}
 
 static void mtl_thumbs_enable(int n) { (void)n; }
 static int mtl_thumbs_read(uint64_t frame, uint8_t *rgba) { (void)frame, (void)rgba; return 0; }
@@ -104,7 +99,7 @@ const GfxBackend gfx_metal_backend = {
     .save = mtl_nothing,
     .exit_wait = mtl_exit_wait,
     .exit_release = mtl_exit_release,
-    .shader_tool = mtl_shader_tool,
+    .shader_tool = mtl_shader_tool,   // mtl_tools.m
     .thumbs_enable = mtl_thumbs_enable,
     .thumbs_read = mtl_thumbs_read,
     .exec_frame = mtl_exec_frame,

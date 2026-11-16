@@ -138,8 +138,11 @@ if DARWIN:
     # @executable_path first lets a release ship its own MoltenVK.
     LINK_FLAGS = ["'-Wl,-rpath,@executable_path'", "'-Wl,-rpath,/opt/homebrew/lib'", "'-L/opt/homebrew/lib'"]
     # CoreFoundation: plat_ui_language and plat_user_locale read the system's preferred languages and locale from it.
-    # Metal, QuartzCore and Foundation: the Metal back end (runtime/mtl_*.m, DKB_GPU=metal).
-    LINK_LIBS = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd', '-lc++', '-lm',
+    # Metal, QuartzCore and Foundation: the Metal back end (runtime/mtl_*.m, DKB_GPU=metal); SPIRV-Cross (Homebrew's
+    # spirv-cross, static) writes its shaders' Metal source.
+    LINK_LIBS = ['-lvulkan', '-lSDL3', '-lopus', '-lvpx', '-lzstd',
+                 '-lspirv-cross-c', '-lspirv-cross-msl', '-lspirv-cross-hlsl', '-lspirv-cross-cpp', '-lspirv-cross-reflect',
+                 '-lspirv-cross-glsl', '-lspirv-cross-util', '-lspirv-cross-core', '-lc++', '-lm',
                  '-framework', 'CoreFoundation', '-framework', 'Metal', '-framework', 'QuartzCore',
                  '-framework', 'Foundation']
     VMA_INCLUDE = ROOT / 'toolchain' / 'vma'   # Homebrew ships no vk_mem_alloc.h; the pinned copy is fetched there

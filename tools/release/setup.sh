@@ -61,6 +61,8 @@ check() {
     have_header zstd.h || miss "zstd development files"
     have_header vulkan/vulkan.h || miss "Vulkan headers"
     have spirv-as || miss "spirv-tools"
+    # the Metal back end (runtime/mtl_shader.m) links SPIRV-Cross on macOS
+    if [ "$os" = Darwin ]; then have_header spirv_cross/spirv_cross_c.h || miss "spirv-cross"; fi
     if have dotnet; then
         dotnet --list-sdks | grep -q '^10\.' || miss ".NET 10 SDK (dotnet is here, but no 10.x SDK)"
     else
@@ -72,7 +74,7 @@ check() {
         echo
         echo "Install what is missing, for example:"
         if [ "$os" = Darwin ]; then
-            echo "  brew install llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-tools dotnet uv git"
+            echo "  brew install llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-tools spirv-cross dotnet uv git"
         else
             echo "  Arch:   pacman -S --needed clang lld ninja make sdl3 opus libvpx zstd vulkan-headers vulkan-icd-loader \\"
             echo "              vulkan-validation-layers shaderc spirv-tools dotnet-sdk uv git"

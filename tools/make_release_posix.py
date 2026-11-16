@@ -64,7 +64,7 @@ REQUIREMENTS = {
               '  clang, lld, ninja, SDL3, Opus, libvpx, zstd, Vulkan headers and loader, spirv-tools, .NET 10 SDK, uv, git.\n'
               '  setup.sh --check prints the apt, dnf and pacman commands for what is missing.'),
     'macos': ('  macOS 14.4 or later on Apple Silicon (arm64), MoltenVK 1.4 or later.\n'
-              '  Homebrew: llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd, .NET 10 SDK, uv, git.'),
+              '  Homebrew: llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-cross, .NET 10 SDK, uv, git.'),
 }
 
 

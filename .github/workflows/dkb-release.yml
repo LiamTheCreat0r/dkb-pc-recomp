@@ -101,7 +101,7 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - name: Install the build dependencies
-        run: brew install llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-tools
+        run: brew install llvm ninja sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-tools spirv-cross
       - run: python tools/check_content.py
       - run: python tools/make_release_posix.py --platform macos --pack
       - name: Check the package from its own folder

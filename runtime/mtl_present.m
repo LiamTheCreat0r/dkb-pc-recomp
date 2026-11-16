@@ -25,6 +25,7 @@
 #include "gfx_wsys.h"
 #include "host.h"
 #include "mtl.h"
+#include "mtl_int.h"
 #include "platform/platform.h"
 
 #define FRAMES 3   // command allocators and buffers in flight; frame k reuses the slot of frame k - FRAMES
@@ -43,6 +44,9 @@ static PlatRMutex g_ml;
 // The Metal 4 device, queue and per-frame objects; 0 (with a log line) when this Mac has none.
 static int device_init(void) {
     if (g_dev) return 1;
+    static int tried;
+    if (tried) return 0;   // one attempt, one log
+    tried = 1;
     if (@available(macOS 26.0, *)) {
     } else {
         rt_log("mtl: Metal 4 needs macOS 26 or later");
@@ -88,10 +92,28 @@ static int device_init(void) {
     g_ev = [dev newSharedEvent];
     g_ev.label = @"dkb present";
     g_dev = dev;
+    // The translator's host answers, before any shader request. The values MoltenVK gives on the same GPU (vk_caps.c):
+    // no float64, storage buffers rounded to 16 bytes, 32 lanes in every stage, gather coordinates with 8 sub-texel
+    // bits. They also make the translated shaders the ones a MoltenVK run cached.
+    static const uint32_t sg[3] = {32, 32, 32};
+    gfx_shader_set_host(0, 16, sg, 8);
+    gfx_shader_set_geometry_host(32);
     rt_log("mtl: device %s, Metal 4, %.1f GB recommended working set", g_dev.name.UTF8String,
            g_dev.recommendedMaxWorkingSetSize / 1073741824.0);
     return 1;
 }
+
+static PlatMutex g_init_lock = PLAT_MUTEX_INIT;
+
+int mtl_device_init(void) {
+    plat_mutex_lock(&g_init_lock);
+    int ok = device_init();
+    plat_mutex_unlock(&g_init_lock);
+    return ok;
+}
+
+id<MTLDevice> mtl_device(void) { return g_dev; }
+id<MTL4CommandQueue> mtl_queue(void) { return g_q; }
 
 // ---- the layer, on the window thread
 typedef struct { CAMetalLayer *layer; int w, h; } LayerSize;
@@ -127,7 +149,7 @@ static int layer_resize(void) {
 
 void mtl_window_start(void) {
     if (gfx_window_exiting() || g_started) return;   // the layer is gone for good, or already there
-    if (!device_init()) rt_fatal("gfx: DKB_GPU=metal needs a Metal 4 GPU (macOS 26 or later on Apple silicon); "
+    if (!mtl_device_init()) rt_fatal("gfx: DKB_GPU=metal needs a Metal 4 GPU (macOS 26 or later on Apple silicon); "
                                  "see the mtl: lines above, or run without DKB_GPU=metal (MoltenVK)");
     static int opened;
     if (!opened && !(opened = wsys_open())) rt_fatal("gfx: window creation failed");

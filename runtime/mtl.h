@@ -15,3 +15,4 @@ void mtl_present_queue(void);
 void mtl_exit_wait(void);                  // GfxBackend.exit_wait: the queued present goes out and the GPU finishes it
 void mtl_exit_release(void);               // GfxBackend.exit_release: the layer and the window's Metal view go
 int mtl_device_text(char *buf, size_t n);  // GfxBackend.device_text: the GPU and driver lines; 0 before the device
+int mtl_shader_tool(int tool);             // GfxBackend.shader_tool (mtl_tools.m): GFX_TOOL_WARM_SHADERS only
