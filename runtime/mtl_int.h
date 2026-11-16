@@ -176,3 +176,4 @@ const GfxExecFrame *mtl_exec_frame(void);   // GfxBackend.exec_frame
 void mtl_exec_frame_log(uint64_t frame, const tex_t *presented);     // the present: the replay counters every 600 frames
 void mtl_texture_new_epoch(void);   // a new submission: bound textures' storage is checked again (mtl_texture.m fresh)
 id<MTLSamplerState> mtl_sampler_point_by_id(const dpool_ref *pool, int slot);   // depth read without a compare
+id<MTLTexture> mtl_exec_present_copy(id<MTLTexture> src);   // the present's copy of the picture, in queue order

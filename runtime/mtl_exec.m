@@ -1844,3 +1844,51 @@ static void dump_write(void) {
     n_snaps = 0;
     rt_log("mtl: dump: frame %llu, %d targets, %d passes", (unsigned long long)cur_frame, n_dumps, n_passes_frame);
 }
+
+// The present's copy of the game's picture, taken in queue order right after the work the game submitted before the
+// present (GfxBackend.present runs on the guest thread, in that order): the present thread draws it a frame or two
+// later, when a drawable is free, by which time the game may already render into the same window texture again. Three
+// copies in turn, each made again when the picture's size or format changes.
+id<MTLTexture> mtl_exec_present_copy(id<MTLTexture> src) {
+    static id<MTLTexture> ring[3];
+    static int next;
+    if (!src || !mtl_device()) return nil;
+    plat_mutex_lock(&g_lock);
+    id<MTLTexture> dst = nil;
+    @autoreleasepool {
+        int i = next++ % 3;
+        id<MTLTexture> base = src.parentTexture ? src.parentTexture : src;
+        if (!ring[i] || ring[i].width != src.width || ring[i].height != src.height || ring[i].pixelFormat != base.pixelFormat) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:base.pixelFormat width:src.width
+                                                                                         height:src.height mipmapped:NO];
+            d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView, d.storageMode = MTLStorageModePrivate;
+            if (ring[i]) mtl_residency_remove(ring[i]);
+            ring[i] = [mtl_device() newTextureWithDescriptor:d];
+            mtl_residency_add(ring[i]);
+        }
+        dst = ring[i];
+        if (dst) {
+            id<MTL4CommandAllocator> alloc = [mtl_device() newCommandAllocator];
+            id<MTL4CommandBuffer> cb = [mtl_device() newCommandBuffer];
+            [cb beginCommandBufferWithAllocator:alloc];
+            id<MTL4ComputeCommandEncoder> e = [cb computeCommandEncoder];
+            full_barrier(e);
+            [e copyFromTexture:base sourceSlice:src.parentTexture ? src.parentRelativeSlice : 0
+                   sourceLevel:src.parentTexture ? src.parentRelativeLevel : 0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake(src.width, src.height, 1) toTexture:dst destinationSlice:0 destinationLevel:0
+             destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [e endEncoding];
+            [cb endCommandBuffer];
+            mtl_residency_commit();
+            MTL4CommitOptions *o = [MTL4CommitOptions new];
+            id<MTL4CommandAllocator> keep = alloc;   // alive until the copy ran
+            [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)f; (void)keep; }];
+            id<MTL4CommandBuffer> list[] = {cb};
+            [mtl_queue() commit:list count:1 options:o];
+            if (src.pixelFormat != base.pixelFormat)   // read as the view reads (sRGB as plain)
+                dst = [dst newTextureViewWithPixelFormat:src.pixelFormat];
+        }
+    }
+    plat_mutex_unlock(&g_lock);
+    return dst;
+}
