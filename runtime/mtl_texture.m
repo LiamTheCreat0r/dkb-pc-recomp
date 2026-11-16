@@ -655,6 +655,7 @@ id<MTLTexture> mtl_texture_target_view(MtlTex *e, const view_t *v, int has_view)
         if (base + n > e->layers) n = e->layers - base;
     }
     MTLTextureType type;
+    // a 3D target is its level whole: the pass picks the depth plane (the view's layer) itself
     if (e->type == MTLTextureType3D) type = MTLTextureType3D, base = 0, n = 1;
     else if (e->type == MTLTextureType2DMultisample || e->type == MTLTextureType2DMultisampleArray)
         type = n > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample;
@@ -743,6 +744,26 @@ id<MTLSamplerState> mtl_sampler_by_id(const dpool_ref *pool, int slot) {
     if (s && s->kind == 2) {
         if (!s->samp) s->samp = sampler_for(&s->p);
         st = s->samp;
+    }
+    mtl_tex_unlock();
+    return st;
+}
+
+// A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter
+// (vk_exec_draw.c tex_info_full, vk_texture.c vk_sampler_point_by_id_locked): the slot's sampler made point-sampled, and
+// without a compare, which a plain sample through a compare sampler leaves undefined on Metal.
+id<MTLSamplerState> mtl_sampler_point_by_id(const dpool_ref *pool, int slot) {
+    if (!pool || !pool->addr || slot < 0 || (uint32_t)slot >= pool->count) return nil;
+    mtl_tex_lock();
+    Slot *s = slot_at(pool->addr + (uint64_t)slot * NVN_DESCRIPTOR_BYTES, 0);
+    id<MTLSamplerState> st = nil;
+    if (s && s->kind == 2) {
+        samp_par k = s->p;
+        k.magf = NVN_MAG_FILTER_NEAREST;
+        k.minf = k.minf == NVN_MIN_FILTER_LINEAR ? NVN_MIN_FILTER_NEAREST
+               : k.minf > NVN_MIN_FILTER_LINEAR ? NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST : k.minf;
+        k.aniso = 1, k.cmp_mode = 0;
+        st = sampler_for(&k);
     }
     mtl_tex_unlock();
     return st;

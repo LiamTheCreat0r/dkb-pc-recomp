@@ -98,6 +98,7 @@ typedef struct {
     int rt_resolved;
     MtlTex *color[8], *depth;
     id<MTLTexture> cview[8], dview;
+    uint32_t cplane[8];               // a 3D target: the depth plane (the view's layer) of its level
     uint32_t pass_w, pass_h, ncolor;
     int depth_aspect, stencil_aspect;
     int clear_c[8], clear_d, clear_s;
@@ -140,6 +141,10 @@ static uint64_t cur_frame = 1;
 static struct { MtlTex *e; view_t v; int hv; int pass; } dumps[512];
 static int n_dumps, n_passes_frame;
 static void dump_write(void);
+// The dump frame's per-pass snapshots: each colour attachment copied when its pass ends.
+typedef struct { id<MTLTexture> t; int pass, index; const void *mem; } Snap;
+static Snap snaps[200];
+static int n_snaps;
 static void dump_note(MtlTex *e, const view_t *v, int hv, int pass) {
     if ((int64_t)cur_frame != dump_frame) return;
     for (int k = 0; k < n_dumps; k++)
@@ -197,14 +202,52 @@ static void full_barrier(id<MTL4CommandEncoder> e) {
     [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
 }
 
+static id<MTLTexture> base_of(id<MTLTexture> t);
+static void snapshot_pass(void);
 static void pass_end(void) {
-    if (X.rend) [X.rend endEncoding], X.rend = nil;
+    if (X.rend) {
+        [X.rend endEncoding], X.rend = nil;
+        snapshot_pass();
+    }
     X.bound_pso = nil;
 }
 
 static void encoders_end(void) {
     pass_end();
     if (X.comp) [X.comp endEncoding], X.comp = nil;
+}
+
+static id<MTL4ComputeCommandEncoder> compute(void);
+static void snapshot_pass(void) {
+    if ((int64_t)cur_frame != dump_frame) return;
+    for (uint32_t i = 0; i < X.ncolor && n_snaps < 200; i++) {
+        id<MTLTexture> v = X.cview[i];
+        if (!v || v.textureType == MTLTextureType3D || v.sampleCount > 1) continue;
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:v.pixelFormat width:v.width
+                                                                                     height:v.height mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> t = [mtl_device() newTextureWithDescriptor:d];
+        if (!t) continue;
+        mtl_residency_add(t);
+        [compute() copyFromTexture:v sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                        sourceSize:MTLSizeMake(v.width, v.height, 1) toTexture:t destinationSlice:0 destinationLevel:0
+                 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        snaps[n_snaps++] = (Snap){t, n_passes_frame, (int)i, X.color[i] ? mtl_texture_obj(X.color[i])->mem : NULL};
+    }
+    id<MTLTexture> dv = X.dview;
+    if (dv && dv.pixelFormat == MTLPixelFormatDepth32Float && dv.textureType == MTLTextureType2D && dv.sampleCount == 1 && n_snaps < 200) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:dv.pixelFormat width:dv.width
+                                                                                     height:dv.height mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> t = [mtl_device() newTextureWithDescriptor:d];
+        if (t) {
+            mtl_residency_add(t);
+            [compute() copyFromTexture:dv sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                            sourceSize:MTLSizeMake(dv.width, dv.height, 1) toTexture:t destinationSlice:0 destinationLevel:0
+                     destinationOrigin:MTLOriginMake(0, 0, 0)];
+            snaps[n_snaps++] = (Snap){t, n_passes_frame, 9, X.depth ? mtl_texture_obj(X.depth)->mem : NULL};
+        }
+    }
 }
 
 static id<MTL4ComputeCommandEncoder> compute(void) {
@@ -265,10 +308,12 @@ static void rt_resolve(void) {
                  (unsigned long)v.usage, (int)mtl_texture_format(e));
             continue;
         }
+        uint32_t plane = v.textureType == MTLTextureType3D && X.rt.has_cview[i] && X.rt.cview[i].set_layers
+                             ? X.rt.cview[i].min_layer : 0;
         int dup = 0;
-        for (int j = 0; j < i; j++) dup |= X.cview[j] && same_target(X.cview[j], v);
+        for (int j = 0; j < i; j++) dup |= X.cview[j] && same_target(X.cview[j], v) && X.cplane[j] == plane;
         if (dup) continue;
-        X.color[i] = e, X.cview[i] = v, X.ncolor = (uint32_t)i + 1;
+        X.color[i] = e, X.cview[i] = v, X.cplane[i] = plane, X.ncolor = (uint32_t)i + 1;
         X.pipe.color_fmt[i] = nvn_format_of(t, &X.rt.cview[i], X.rt.has_cview[i]);
         X.pipe.samples = t->d.samples > 1 ? (uint8_t)t->d.samples : 1;
         if (v.width < w) w = (uint32_t)v.width;
@@ -279,7 +324,6 @@ static void rt_resolve(void) {
         id<MTLTexture> v = e ? mtl_texture_target_view(e, &X.rt.dview, X.rt.has_dview) : nil;
         if (v) {
             X.depth = e, X.dview = v;
-            X.pipe.depth_fmt = nvn_format_of(X.rt.depth, &X.rt.dview, X.rt.has_dview);
             MTLPixelFormat f = v.pixelFormat;
             X.depth_aspect = f != MTLPixelFormatStencil8;
             X.stencil_aspect = f == MTLPixelFormatStencil8 || f == MTLPixelFormatDepth32Float_Stencil8;
@@ -317,6 +361,7 @@ static void pass_begin(void) {
         if (!X.cview[i]) continue;
         MTLRenderPassColorAttachmentDescriptor *a = rp.colorAttachments[i];
         a.texture = X.cview[i];
+        a.depthPlane = X.cplane[i];
         a.loadAction = X.clear_c[i] ? MTLLoadActionClear : MTLLoadActionLoad;
         a.storeAction = MTLStoreActionStore;
         if (X.clear_c[i]) a.clearColor = X.clear_cv[i];
@@ -741,6 +786,50 @@ static uint64_t ssbo_addr(int st, const GfxShaderRes *r, uint32_t *bytes) {
     return zero_addr();
 }
 
+// ---- feedback loops (vk_exec_draw.c feedback_prepare, docs/maxwell.md 1.9): a draw that samples an image attached to
+// its own pass. Maxwell reads what the attachment held; Metal leaves it undefined (the title's prompt panels sample the
+// scene buffer they draw into and came out dark). The attachment is copied to a twin outside the pass, which goes on
+// with its contents loaded, and the draw samples the twin: the copy holds what the pass drew so far, as Maxwell's read
+// would. One twin per attachment image, made at its first loop.
+typedef struct Twin { struct Twin *next; __unsafe_unretained id<MTLTexture> base; id<MTLTexture> keep, twin; } Twin;
+static Twin *g_twins;
+static uint64_t twin_copies;
+
+static id<MTLTexture> base_of(id<MTLTexture> t) { return t.parentTexture ? t.parentTexture : t; }
+
+static int attached(id<MTLTexture> base) {
+    for (uint32_t i = 0; i < X.ncolor; i++)
+        if (X.cview[i] && base_of(X.cview[i]) == base) return 1;
+    return X.dview && base_of(X.dview) == base;
+}
+
+// The view t of an attached image as the same view of its twin, after copying the image (open pass ended).
+static id<MTLTexture> feedback_view(id<MTLTexture> t) {
+    id<MTLTexture> base = base_of(t);
+    Twin *w = g_twins;
+    while (w && w->base != base) w = w->next;
+    if (!w) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+        d.textureType = base.textureType, d.pixelFormat = base.pixelFormat, d.width = base.width, d.height = base.height;
+        d.depth = base.depth, d.mipmapLevelCount = base.mipmapLevelCount, d.arrayLength = base.arrayLength;
+        d.sampleCount = base.sampleCount, d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+        d.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> tw = [mtl_device() newTextureWithDescriptor:d];
+        if (!tw) return nil;
+        mtl_residency_add(tw);
+        w = calloc(1, sizeof *w);
+        w->base = base, w->keep = base, w->twin = tw, w->next = g_twins, g_twins = w;
+    }
+    [compute() copyFromTexture:base toTexture:w->twin];
+    twin_copies++;
+    if (t == base) return w->twin;
+    NSUInteger slices = t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+    return [w->twin newTextureViewWithPixelFormat:t.pixelFormat textureType:t.textureType
+                                           levels:NSMakeRange(t.parentRelativeLevel, t.mipmapLevelCount)
+                                           slices:NSMakeRange(t.parentRelativeSlice, slices)
+                                          swizzle:t.swizzle];
+}
+
 static uint64_t resource_id(id<MTLResource> r) {
     if (!r) return 0;
     MTLResourceID rid = [(id<MTLTexture>)r gpuResourceID];
@@ -807,7 +896,17 @@ static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu) {
                         mtl_texture_written(e);
                         dump_note(e, &v, hv, st == NVN_STAGE_CS ? -(int)F.dispatches - 1 : n_passes_frame);
                     }
-                    if (!img && !r->separate) s = mtl_sampler_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff));
+                    if (!img && !r->separate) {
+                        MTLPixelFormat pf = t ? t.pixelFormat : MTLPixelFormatInvalid;
+                        int depth = pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm ||
+                                    pf == MTLPixelFormatDepth32Float_Stencil8;
+                        s = depth && !(r->type & 0x400) ? mtl_sampler_point_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff))
+                                                        : mtl_sampler_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff));
+                    }
+                }
+                if (t && !img && st != NVN_STAGE_CS && attached(base_of(t))) {   // a feedback loop
+                    id<MTLTexture> tw = feedback_view(t);
+                    if (tw) t = tw;
                 }
                 if (!t) t = mtl_texture_dummy(r->type, img);
                 if (!s) s = mtl_sampler_default();
@@ -1602,13 +1701,14 @@ void mtl_exec_frame_log(uint64_t frame, const tex_t *presented) {
     if (frame > 3 && frame % 600) return;
     plat_mutex_lock(&g_lock);
     rt_log("mtl: frame %llu: %llu submits, %llu passes, %llu of %llu draws (skipped: %llu shader, %llu pipeline, %llu "
-           "render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches",
+           "render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies",
            (unsigned long long)frame, (unsigned long long)F.submits, (unsigned long long)F.passes,
            (unsigned long long)F.draws, (unsigned long long)F.draws_seen, (unsigned long long)skip_shader,
            (unsigned long long)skip_pipe, (unsigned long long)skip_off, (unsigned long long)skip_pass,
-           (unsigned long long)F.dispatches, (unsigned long long)F.clears, (unsigned long long)uploads);
+           (unsigned long long)F.dispatches, (unsigned long long)F.clears, (unsigned long long)uploads,
+           (unsigned long long)twin_copies);
     memset(&F, 0, sizeof F);
-    skip_shader = skip_pipe = skip_off = skip_pass = uploads = 0;
+    skip_shader = skip_pipe = skip_off = skip_pass = uploads = twin_copies = 0;
     plat_mutex_unlock(&g_lock);
 }
 
@@ -1683,5 +1783,64 @@ static void dump_write(void) {
         }
         free(raw), free(px);
     }
+    for (int k = 0; k < n_snaps; k++) {
+        id<MTLTexture> t = snaps[k].t;
+        MTLPixelFormat f = t.pixelFormat;
+        int bpb = f == MTLPixelFormatRGBA16Float ? 8 : f == MTLPixelFormatR8Unorm ? 1 : f == MTLPixelFormatR16Float ? 2 :
+                  f == MTLPixelFormatRG8Unorm ? 2 : 4;
+        uint32_t w = (uint32_t)t.width, h = (uint32_t)t.height;
+        id<MTLBuffer> buf = [mtl_device() newBufferWithLength:(NSUInteger)w * h * bpb options:MTLResourceStorageModeShared];
+        mtl_residency_add(buf);
+        __block int done = 0;
+        id<MTL4CommandAllocator> al = [mtl_device() newCommandAllocator];
+        id<MTL4CommandBuffer> cb = [mtl_device() newCommandBuffer];
+        [cb beginCommandBufferWithAllocator:al];
+        id<MTL4ComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        full_barrier(enc);
+        [enc copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+                    toBuffer:buf destinationOffset:0 destinationBytesPerRow:(NSUInteger)w * bpb destinationBytesPerImage:(NSUInteger)w * h * bpb];
+        [enc endEncoding];
+        [cb endCommandBuffer];
+        mtl_residency_commit();
+        MTL4CommitOptions *o = [MTL4CommitOptions new];
+        [o addFeedbackHandler:^(id<MTL4CommitFeedback> fb) { (void)fb; __atomic_store_n(&done, 1, __ATOMIC_RELEASE); }];
+        id<MTL4CommandBuffer> list[] = {cb};
+        [mtl_queue() commit:list count:1 options:o];
+        while (!__atomic_load_n(&done, __ATOMIC_ACQUIRE)) plat_sleep_ms(1);
+        uint8_t *px = malloc((size_t)w * h * 4);
+        const uint8_t *src = buf.contents;
+        int ok = 1;
+        for (uint64_t i = 0; ok && i < (uint64_t)w * h; i++) {
+            uint8_t *q = px + 4 * i;
+            const uint8_t *s = src + i * bpb;
+            switch (f) {
+            case MTLPixelFormatRG11B10Float: {
+                uint32_t v;
+                memcpy(&v, s, 4);
+                q[0] = u8(half((uint16_t)((v & 0x7ff) << 4))), q[1] = u8(half((uint16_t)((v >> 11 & 0x7ff) << 4)));
+                q[2] = u8(half((uint16_t)((v >> 22 & 0x3ff) << 5))), q[3] = 255;
+                break;
+            }
+            case MTLPixelFormatRGBA16Float: { uint16_t c[4]; memcpy(c, s, 8); for (int j = 0; j < 4; j++) q[j] = u8(half(c[j])); break; }
+            case MTLPixelFormatR16Float: { uint16_t c; memcpy(&c, s, 2); q[0] = q[1] = q[2] = u8(half(c)), q[3] = 255; break; }
+            case MTLPixelFormatR32Float: case MTLPixelFormatDepth32Float: { float c; memcpy(&c, s, 4); q[0] = q[1] = q[2] = u8(c), q[3] = 255; break; }
+            case MTLPixelFormatR8Unorm: q[0] = q[1] = q[2] = s[0], q[3] = 255; break;
+            case MTLPixelFormatRG8Unorm: q[0] = s[0], q[1] = s[1], q[2] = 0, q[3] = 255; break;
+            case MTLPixelFormatBGRA8Unorm: case MTLPixelFormatBGRA8Unorm_sRGB: q[0] = s[2], q[1] = s[1], q[2] = s[0], q[3] = s[3]; break;
+            case MTLPixelFormatRGBA8Unorm: case MTLPixelFormatRGBA8Unorm_sRGB: memcpy(q, s, 4); break;
+            default: ok = 0;
+            }
+        }
+        if (ok) {
+            char path[1024];
+            snprintf(path, sizeof path, "%s/snap-pass%03d-t%d-%ux%u-fmt%d-%p.png", dir, snaps[k].pass, snaps[k].index, w, h,
+                     (int)f, snaps[k].mem);
+            rt_write_png(path, px, w, h);
+        }
+        free(px);
+        mtl_residency_remove(buf);
+        snaps[k].t = nil;
+    }
+    n_snaps = 0;
     rt_log("mtl: dump: frame %llu, %d targets, %d passes", (unsigned long long)cur_frame, n_dumps, n_passes_frame);
 }
