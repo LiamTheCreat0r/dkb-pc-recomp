@@ -388,22 +388,139 @@ static int scissor_whole(void) {
            X.scissor.y + X.scissor.h >= (int)X.pass_h;
 }
 
+// ---- clears as draws: inside the scissor, through a channel or stencil mask, or in an open pass (Metal clears only
+// whole attachments, at a pass's start). A triangle over the pass writes the value through the masks; the pipeline
+// takes the pass's formats, which Metal checks against its attachments. The one other piece of hand-written MSL
+// besides the present's: a clear has no shader of the game's.
+typedef struct { uint32_t fmt[8]; uint8_t n, samples, index, type; uint32_t mask; } ClearKey;   // index 8: none
+typedef struct ClearEnt { struct ClearEnt *next; ClearKey k; id<MTLRenderPipelineState> pso; } ClearEnt;
+static ClearEnt *g_clear_pso;
+static id<MTLLibrary> g_clear_lib;
+static id<MTLDepthStencilState> g_clear_dss[2][2][256];
+
+static id<MTLLibrary> clear_lib(void) {
+    if (g_clear_lib) return g_clear_lib;
+    NSMutableString *src = [NSMutableString stringWithString:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+         "struct VO { float4 pos [[position]]; };\n"
+         "vertex VO clear_vs(uint vid [[vertex_id]], constant float &z [[buffer(0)]]) {\n"
+         "    float2 p = float2((vid << 1) & 2, vid & 2); VO o; o.pos = float4(p * 2 - 1, z, 1); return o;\n}\n"];
+    static const char *ty[3] = {"float4", "uint4", "int4"};
+    for (int i = 0; i < 8; i++)
+        for (int t = 0; t < 3; t++)
+            [src appendFormat:@"struct O%d_%d { %s c [[color(%d)]]; };\n"
+                               "fragment O%d_%d clear_fs%d_%d(VO in [[stage_in]], constant %s &v [[buffer(0)]]) { O%d_%d o; o.c = v; return o; }\n",
+                               i, t, ty[t], i, i, t, i, t, ty[t], i, t];
+    NSError *err = nil;
+    g_clear_lib = [mtl_device() newLibraryWithSource:src options:nil error:&err];
+    if (!g_clear_lib) rt_log("mtl: the clear shaders do not compile (%s)", err.localizedDescription.UTF8String);
+    return g_clear_lib;
+}
+
+static id<MTLRenderPipelineState> clear_pso(int index, int type, uint32_t mask) {
+    ClearKey k;
+    memset(&k, 0, sizeof k);
+    for (uint32_t i = 0; i < X.ncolor; i++) k.fmt[i] = X.cview[i] ? (uint32_t)X.cview[i].pixelFormat : 0;
+    k.n = (uint8_t)X.ncolor, k.samples = X.pipe.samples > 1 ? X.pipe.samples : 1, k.index = (uint8_t)index, k.type = (uint8_t)type;
+    k.mask = mask;
+    for (ClearEnt *e = g_clear_pso; e; e = e->next)
+        if (!memcmp(&e->k, &k, sizeof k)) return e->pso;
+    id<MTLLibrary> lib = clear_lib();
+    if (!lib) return nil;
+    id<MTLRenderPipelineState> pso = nil;
+    @autoreleasepool {
+        NSError *err = nil;
+        static id<MTL4Compiler> c;
+        if (!c) c = [mtl_device() newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&err];
+        MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
+        MTL4LibraryFunctionDescriptor *vf = [MTL4LibraryFunctionDescriptor new];
+        vf.library = lib, vf.name = @"clear_vs";
+        d.vertexFunctionDescriptor = vf;
+        if (index < 8) {
+            MTL4LibraryFunctionDescriptor *ff = [MTL4LibraryFunctionDescriptor new];
+            ff.library = lib, ff.name = [NSString stringWithFormat:@"clear_fs%d_%d", index, type];
+            d.fragmentFunctionDescriptor = ff;
+        }
+        d.rasterSampleCount = k.samples;
+        for (int i = 0; i < k.n; i++) {
+            d.colorAttachments[i].pixelFormat = (MTLPixelFormat)k.fmt[i];
+            d.colorAttachments[i].writeMask = i == index ? (mask & 1 ? MTLColorWriteMaskRed : 0) | (mask & 2 ? MTLColorWriteMaskGreen : 0) |
+                                                               (mask & 4 ? MTLColorWriteMaskBlue : 0) | (mask & 8 ? MTLColorWriteMaskAlpha : 0)
+                                                         : MTLColorWriteMaskNone;
+        }
+        pso = c ? [c newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&err] : nil;
+        if (!pso) rt_log("mtl: a clear pipeline failed (%s)", err.localizedDescription.UTF8String);
+    }
+    ClearEnt *e = calloc(1, sizeof *e);
+    e->k = k, e->pso = pso, e->next = g_clear_pso, g_clear_pso = e;
+    return pso;
+}
+
+// index 0-7: colour target index with value v (16 bytes, of the target's type) through mask; index 8: depth (d) and
+// stencil (s, through smask) as chosen.
+static void clear_draw(int index, const void *v, uint32_t mask, int depth, float dv, int stencil, uint32_t sv, uint32_t smask) {
+    pass_begin();
+    if (!X.rend) return;
+    int type = index < 8 ? is_int_format(X.cview[index].pixelFormat) : 0;
+    id<MTLRenderPipelineState> pso = clear_pso(index, type, mask);
+    if (!pso) return;
+    __strong id<MTLDepthStencilState> *dss = &g_clear_dss[depth != 0][stencil != 0][smask & 0xff];
+    if (!*dss) {
+        MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+        d.depthCompareFunction = MTLCompareFunctionAlways;
+        d.depthWriteEnabled = depth != 0;
+        if (stencil) {
+            MTLStencilDescriptor *s = [MTLStencilDescriptor new];
+            s.stencilCompareFunction = MTLCompareFunctionAlways;
+            s.depthStencilPassOperation = MTLStencilOperationReplace;
+            s.writeMask = smask & 0xff;
+            d.frontFaceStencil = d.backFaceStencil = s;
+        }
+        *dss = [mtl_device() newDepthStencilStateWithDescriptor:d];
+    }
+    [X.rend setRenderPipelineState:pso];
+    X.bound_pso = nil;   // the next draw sets its own
+    [X.rend setDepthStencilState:*dss];
+    [X.rend setStencilReferenceValue:sv & 0xff];
+    [X.rend setCullMode:MTLCullModeNone];
+    [X.rend setTriangleFillMode:MTLTriangleFillModeFill];
+    [X.rend setDepthBias:0 slopeScale:0 clamp:0];
+    [X.rend setDepthClipMode:MTLDepthClipModeClamp];
+    [X.rend setViewport:(MTLViewport){0, 0, X.pass_w, X.pass_h, 0, 1}];
+    int64_t sx0 = 0, sy0 = 0, sx1 = X.pass_w, sy1 = X.pass_h;
+    if (X.has_scissor) {
+        sx0 = X.scissor.x > 0 ? X.scissor.x : 0, sy0 = X.scissor.y > 0 ? X.scissor.y : 0;
+        int64_t ex = (int64_t)X.scissor.x + X.scissor.w, ey = (int64_t)X.scissor.y + X.scissor.h;
+        if (ex < sx1) sx1 = ex;
+        if (ey < sy1) sy1 = ey;
+    }
+    if (sx1 <= sx0 || sy1 <= sy0) return;
+    [X.rend setScissorRect:(MTLScissorRect){(NSUInteger)sx0, (NSUInteger)sy0, (NSUInteger)(sx1 - sx0), (NSUInteger)(sy1 - sy0)}];
+    uint64_t zg, vg;
+    *(float *)scratch(16, &zg) = dv;
+    memcpy(scratch(16, &vg), v ? v : (const uint8_t[16]){0}, 16);
+    [X.vtab setAddress:zg atIndex:0];
+    [X.ftab setAddress:vg atIndex:0];
+    [X.rend drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    X.draws_in_pass++;
+}
+
 static void clear_color(const p_clear_color *c) {
     if (X.render_disabled) return;
     rt_resolve();
     int i = c->index;
     if (i < 0 || i >= (int)X.ncolor || !X.cview[i]) return;
-    if (((uint32_t)c->mask & 0xf) != 0xf) {
-        WARN("colour clear with channel mask %#x is not replayed: skipped", c->mask);
-        return;
-    }
-    if (!scissor_whole()) {
-        WARN("a scissored colour clear is not replayed yet: skipped");
+    uint32_t mask = (uint32_t)c->mask & 0xf;
+    if (!mask) return;
+    int it = is_int_format(X.cview[i].pixelFormat);
+    if (mask != 0xf || !scissor_whole() || X.draws_in_pass) {
+        if (it) clear_draw(i, c->rgba, mask, 0, 0, 0, 0, 0);   // the payload holds integer targets' bits
+        else clear_draw(i, c->rgba, mask, 0, 0, 0, 0, 0);
+        F.clears++;
         return;
     }
     pass_end();   // the clear is the next pass's load action
     MTLClearColor cv;
-    int it = is_int_format(X.cview[i].pixelFormat);
     if (it) {   // integer targets: the payload holds the bits as the front end stored them
         uint32_t u[4];
         memcpy(u, c->rgba, 16);
@@ -422,11 +539,10 @@ static void clear_ds(const p_clear_ds *c) {
     if (!X.dview) return;
     int d = c->depth_mask && X.depth_aspect, s = (c->stencil_mask & 0xff) && X.stencil_aspect;
     if (!d && !s) return;
-    if (!scissor_whole()) {
-        WARN("a scissored depth-stencil clear is not replayed yet: skipped");
+    if (!scissor_whole() || (s && (c->stencil_mask & 0xff) != 0xff) || X.draws_in_pass) {
+        clear_draw(8, NULL, 0, d, c->depth, s, (uint32_t)c->stencil, (uint32_t)c->stencil_mask);
         return;
     }
-    if (s && (c->stencil_mask & 0xff) != 0xff) WARN("stencil clear with mask %#x clears all bits", c->stencil_mask);
     pass_end();
     if (d) X.clear_d = 1, X.clear_dv = c->depth;
     if (s) X.clear_s = 1, X.clear_sv = (uint32_t)c->stencil;
@@ -1363,6 +1479,7 @@ uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_tick
         X.rt_resolved = 0;   // the targets' textures may have been made again since
         fence = ++g_submitted;
         F.submits++;
+        mtl_texture_new_epoch();
         for (int i = 0; i < n; i++)
             if (handles[i]) replay(handles[i]);
         clears_flush();

@@ -174,3 +174,4 @@ int mtl_exec_read_texture(MtlTex *e, const view_t *v, int hv, const NVNcopyRegio
 int mtl_texture_gpu_written(const tex_t *t, MtlTex **e);   // the entry of t when the GPU wrote it, else 0
 const GfxExecFrame *mtl_exec_frame(void);   // GfxBackend.exec_frame
 void mtl_exec_frame_log(uint64_t frame, const tex_t *presented);     // the present: the replay counters every 600 frames
+void mtl_texture_new_epoch(void);   // a new submission: bound textures' storage is checked again (mtl_texture.m fresh)

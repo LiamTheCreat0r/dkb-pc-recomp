@@ -42,6 +42,9 @@ struct MtlTex {
     uint32_t layers;                  // array layers (cube faces counted)
     int released, stale, uploaded, gpu_written;
     int shared;                       // tex is another entry's image (or a view of it): no upload of its own
+    int hashed;                       // chash is the storage hash taken just before the last upload
+    uint64_t chash;
+    uint32_t checked;                 // the submission epoch of the last storage check (fresh)
     View *views;
     struct MtlTex *next, *next_at;    // hash chain; other entries at the same storage address
 };
@@ -180,6 +183,49 @@ static MtlTex *create(const tex_t *t, const TexKey *k) {
     return e;
 }
 
+// ---- the storage check (vk_texture.c's content hash for untracked storage, #120): macOS has no write watch, so the
+// storage of a texture the CPU sees is hashed at its first binding in each submission and uploaded again when the hash
+// differs from the one taken before its last upload. The game writes glyphs into its font atlas while it runs.
+static uint32_t epoch = 1;
+
+void mtl_texture_new_epoch(void) { __atomic_add_fetch(&epoch, 1, __ATOMIC_RELAXED); }
+
+static inline uint64_t rotl64(uint64_t x, int r) { return x << r | x >> (64 - r); }
+
+// vk_texture.c storage_hash: four xxHash64-style lanes over 32-byte blocks, then the tail and a final mix.
+static uint64_t bytes_hash(const uint8_t *p, uint64_t n) {
+    const uint64_t P1 = 0x9e3779b185ebca87ull, P2 = 0xc2b2ae3d27d4eb4full;
+    uint64_t a = P1 + P2, b = P2, c = 0, d = 0 - P1, i = 0;
+    for (; i + 32 <= n; i += 32) {
+        uint64_t w[4];
+        memcpy(w, p + i, 32);
+        a = rotl64(a + w[0] * P2, 31) * P1;
+        b = rotl64(b + w[1] * P2, 31) * P1;
+        c = rotl64(c + w[2] * P2, 31) * P1;
+        d = rotl64(d + w[3] * P2, 31) * P1;
+    }
+    uint64_t h = rotl64(a, 1) + rotl64(b, 7) + rotl64(c, 12) + rotl64(d, 18) + n;
+    for (; i < n; i++) h = rotl64(h ^ (p[i] * P1), 11) * P2;
+    h ^= h >> 33, h *= P2, h ^= h >> 29, h *= P1, h ^= h >> 32;
+    return h;
+}
+
+static int upload(MtlTex *e);
+
+// A texture about to be bound: its storage checked once per submission (texture lock held).
+static void fresh(MtlTex *e) {
+    uint32_t ep = __atomic_load_n(&epoch, __ATOMIC_RELAXED);
+    if (!e || e->checked == ep || e->gpu_written || e->shared || !e->tex || !e->t.mem || nvn_gpu_only((uintptr_t)e->t.mem))
+        return;
+    e->checked = ep;
+    nvn_texlayout L;
+    nvn_tex_layout(&e->t.d, &L);
+    const uint8_t *p = mtl_mem_host((uintptr_t)e->t.mem, L.size);
+    if (!p) return;
+    if (e->hashed && bytes_hash(p, L.size) == e->chash) return;
+    upload(e);
+}
+
 // ---- uploads, queued for the replay's command buffer
 typedef struct { id<MTLBuffer> src; id<MTLTexture> dst; uint64_t off; uint32_t row, image, w, h, d, level, slice; } Upload;
 static Upload *ups;
@@ -210,6 +256,9 @@ static int upload(MtlTex *e) {
     nvn_tex_layout(&t->d, &L);
     uint8_t *storage = mtl_mem_host((uintptr_t)t->mem, L.size);
     if (!storage) return 0;
+    // taken before the copy: a guest write racing it leaves the hash older than the image, which costs one more upload
+    e->chash = bytes_hash(storage, L.size), e->hashed = 1;
+    e->checked = __atomic_load_n(&epoch, __ATOMIC_RELAXED);
     int bw = 1, bh = 1, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (bpb <= 0 || t->d.samples > 1) return 0;
     unsigned levels = t->d.levels ? t->d.levels : 1, layers = e->layers;
@@ -426,6 +475,7 @@ static MtlTex *slot_tex(const dpool_ref *pool, int slot, view_t *v, int *has_vie
         if (!memcmp(&e->key, &k, sizeof k)) { own = e; break; }
     if (own && !own->released) {
         if (own->stale) own->stale = 0, own->gpu_written ? 0 : upload(own);   // GPU-owned: the image is newer
+        fresh(own);
         return own;
     }
     // a finalized slot follows the live texture at its storage (vk_texture.c slot_resolve)
@@ -433,9 +483,9 @@ static MtlTex *slot_tex(const dpool_ref *pool, int slot, view_t *v, int *has_vie
     for (MtlTex *p = by_addr[addr_slot(k.addr)]; p; p = p->next_at) {
         if (p->released || p->key.addr != k.addr) continue;
         if (!any) any = p;
-        if (same_but_swizzle(&p->key, &k)) return p;
+        if (same_but_swizzle(&p->key, &k)) return fresh(p), p;
     }
-    if (any) return any;
+    if (any) return fresh(any), any;
     return entry_of(&s->t);
 }
 

@@ -259,8 +259,8 @@ on Apple silicon and ends the process with a message otherwise. It replays the g
 command buffers (`mtl_exec.m`, which reads the stream as the Vulkan replay does), keeps the pools as Metal buffers over
 the guest's own memory (`mtl_memory.m`: Apple silicon's memory is unified, so they need no copies) and the textures
 in a cache keyed like Vulkan's (`mtl_texture.m`), and presents to the window's `CAMetalLayer` (SDL's Metal view). It
-draws the title screen; what it does not replay yet is logged once (scissored clears, render targets in block-compressed
-formats, conditional rendering, occlusion counts, geometry stages). Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
+draws the title screen; what it does not replay yet is logged once (render targets in block-compressed formats,
+conditional rendering, occlusion counts, geometry stages, scaled texture copies). Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
 (Homebrew's `spirv-cross`, linked statically) to Metal shading language with one argument buffer per stage
 (`mtl_shader.m`); its pipelines read the NVN state as `vk_pipeline.c` does (`mtl_pipeline.m`). `DKB_GPU=metal
 build/dkb100/dkb --warm-shaders` builds a Metal pipeline for every pipeline and compute shader earlier runs recorded
