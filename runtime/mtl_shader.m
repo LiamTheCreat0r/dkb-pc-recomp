@@ -194,6 +194,7 @@ static char *translate(const GfxShader *s, const MtlVariant *v, const MtlArg *a,
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_FIXED_SUBGROUP_SIZE, 32);   // the translator assumes 32
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_INVARIANT_FP_MATH, SPVC_TRUE);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_FLIP_VERTEX_Y, flip_y && stage == GFX_STAGE_VS);
+    spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION, stage == GFX_STAGE_VS && v && v->minus_w);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN,
                                    stage == GFX_STAGE_VS && v && v->points);
     if (spvc_compiler_install_compiler_options(comp, o) != SPVC_SUCCESS) goto done;

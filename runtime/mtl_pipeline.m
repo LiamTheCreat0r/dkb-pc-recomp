@@ -115,7 +115,7 @@ typedef struct {                        // zero where unused, so equal states co
     const GfxShader *vs, *fs;
     uint32_t color[8];                  // MTLPixelFormat
     uint8_t n_color, samples, topo_class, flip_y;
-    uint8_t a2c, blend_en, dsb, alpha, raster_off, pad[3];
+    uint8_t a2c, blend_en, dsb, alpha, raster_off, minus_w, pad[2];
     float alpha_ref;
     uint32_t wmask;
     uint8_t blend[8][6];                // src, dst, op, src alpha, dst alpha, alpha op (Metal enums)
@@ -148,6 +148,7 @@ static void rkey_fill(const VkPipeState *s, const MtlShader *vsm, RKey *k) {
     memset(k, 0, sizeof *k);
     k->vs = s->vs, k->fs = s->fs;
     k->flip_y = !s->y_flip;
+    k->minus_w = s->depth_minus_w != 0;
     k->n_color = (uint8_t)target_count(s);
     k->samples = s->samples > 1 ? s->samples : 1;
     k->topo_class = (uint8_t)topology_class(s->prim);
@@ -229,7 +230,7 @@ static void rbuild(const RKey *k, MtlPipe *out) {
     *out = (MtlPipe){0};
     MtlVariant vv, fv;
     memset(&vv, 0, sizeof vv), memset(&fv, 0, sizeof fv);
-    vv.flip_y = k->flip_y, vv.add_mask = k->add_mask, vv.points = k->topo_class == 1;
+    vv.flip_y = k->flip_y, vv.add_mask = k->add_mask, vv.points = k->topo_class == 1, vv.minus_w = k->minus_w;
     memcpy(vv.add_io, k->add_io, sizeof vv.add_io);
     fv.alpha_func = k->alpha, fv.alpha_ref = k->alpha_ref, fv.dual_src = k->dsb;
     const MtlShader *vs = mtl_shader(k->vs, &vv), *fs = k->fs ? mtl_shader(k->fs, &fv) : NULL;

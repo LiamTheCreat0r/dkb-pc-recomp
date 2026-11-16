@@ -65,6 +65,10 @@ typedef struct {
     // points (vertex stage): the pipeline draws points, so the stage's point size stays an output; Metal refuses a
     // point size from a pipeline of another topology class.
     uint8_t points;
+    // minus_w (vertex stage): the game's clip depth runs from -w to w (DeviceSetDepthMode NEAR_IS_MINUS_W,
+    // VkPipeState.depth_minus_w), which Vulkan keeps with depth clip control (vk_pipeline.c, negativeOneToOne) and the
+    // translator does not convert: the stage maps it to Metal's 0..w, z = (z + w) / 2.
+    uint8_t minus_w;
     // Fragment stage: alpha test NVN_ALPHA_FUNC_* against alpha_ref (spirv_alpha_test), 0 none; dual_src: output 1
     // becomes the second blend source of output 0 (spirv_dual_source).
     uint8_t alpha_func, dual_src;
@@ -106,3 +110,67 @@ const MtlCompute *mtl_pipeline_compute(const GfxShader *cs);
 id<MTLDepthStencilState> mtl_depth_stencil(const ds_st *ds, const uint32_t vmask[2], const uint32_t wmask[2], int depth,
                                            int stencil);
 void mtl_pipeline_counts(uint64_t *rbuilt, uint64_t *rfailed, uint64_t *cbuilt, uint64_t *cfailed);
+
+// ---- mtl_present.m: the queue's residency set. Every buffer and texture the GPU reads is added once; the set's
+// changes are committed before the next command buffer commits.
+void mtl_residency_add(id<MTLAllocation> a);
+void mtl_residency_remove(id<MTLAllocation> a);
+void mtl_residency_commit(void);
+
+// ---- mtl_memory.m: NVN pools (GfxBackend.pool_*) and GPU addresses
+typedef struct {
+    id<MTLBuffer> buf;
+    uint64_t off;                           // of the address in buf
+    uint64_t avail;                         // bytes from the address that stay contiguous in buf
+    uint8_t *host;                          // the CPU's view of the address (unified memory)
+    int short_;                             // avail is less than the size asked for
+} MtlRange;
+int mtl_pool_init(pool_t *p);
+void mtl_pool_fini(pool_t *p);
+int mtl_pool_map_virtual(pool_t *v, int n, const void *requests);
+int mtl_mem_resolve(uint64_t addr, uint64_t size, MtlRange *out);   // 0: no pool holds addr (or it has no memory)
+uint64_t mtl_mem_gpu_address(uint64_t addr, uint64_t size);         // the GPU address Metal shaders use; 0 none
+void *mtl_mem_host(uint64_t addr, uint64_t size);                   // NULL unless all of the range is contiguous
+void mtl_memory_frame(uint64_t done_frames);   // presents the GPU finished: buffers of pools released before them go
+
+// ---- mtl_texture.m: textures, descriptor slots, samplers (GfxBackend.texture_register and the like)
+typedef struct MtlTex MtlTex;
+void mtl_tex_lock(void);                   // the texture lock (recursive); every call below takes it itself
+void mtl_tex_unlock(void);
+MtlTex *mtl_texture_get(const tex_t *t);   // the texture's entry, made and its upload queued at the first call
+MtlTex *mtl_texture_by_id(const dpool_ref *pool, int slot, view_t *v, int *has_view);   // a slot's entry and view
+// The view of e a binding of shader type stype (GfxShaderRes.type, 0: the texture's own) reads through NVN view v;
+// storage: a writable view (images). nil when Metal has no such view.
+id<MTLTexture> mtl_texture_view(MtlTex *e, const view_t *v, int has_view, uint16_t stype, int storage);
+id<MTLTexture> mtl_texture_image(const MtlTex *e);
+MTLPixelFormat mtl_texture_format(const MtlTex *e);
+const tex_t *mtl_texture_obj(const MtlTex *e);
+void mtl_texture_written(MtlTex *e);       // the GPU rendered or copied into it
+id<MTLTexture> mtl_texture_dummy(uint16_t stype, int storage);   // a zero texture for bindings with nothing behind them
+void mtl_texture_register(const dpool_ref *pool, int slot, const tex_t *t, const view_t *v);
+void mtl_sampler_register(const dpool_ref *pool, int slot, const samp_par *p);
+void mtl_texture_release(const tex_t *t);
+void mtl_texture_guest_written(uint64_t addr, uint64_t size);
+id<MTLSamplerState> mtl_sampler_by_id(const dpool_ref *pool, int slot);
+id<MTLSamplerState> mtl_sampler_default(void);
+// Uploads queued by the calls above; mtl_texture_flush records them into enc (outside a pass) and adds the staging
+// buffers to keep, which lives until the command buffer completes.
+int mtl_texture_pending(void);
+void mtl_texture_flush(id<MTL4ComputeCommandEncoder> enc, NSMutableArray *keep);
+
+// ---- mtl_exec.m: the replay (GfxBackend.submit, fence_wait, fence_done, finish)
+uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_ticks);
+int mtl_exec_fence_wait(uint64_t value, uint64_t timeout_ns);
+uint64_t mtl_exec_fence_done(void);
+uint64_t mtl_exec_fence_issued(void);
+void mtl_exec_finish(void);
+id<MTLTexture> mtl_texture_present_view(MtlTex *e);   // what the present draws: 2D, first level, sRGB read as plain
+void mtl_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *rows, uint64_t row, uint64_t img,
+                int to_linear);   // ReadTexels (to_linear 1) / WriteTexels (0) through the storage
+id<MTLTexture> mtl_texture_target_view(MtlTex *e, const view_t *v, int has_view);   // what a pass attaches
+// ReadTexels of a texture the GPU rendered (mtl_exec.m): a copy after every earlier submission, waited for; 1 done.
+int mtl_exec_read_texture(MtlTex *e, const view_t *v, int hv, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
+                          uint64_t img);
+int mtl_texture_gpu_written(const tex_t *t, MtlTex **e);   // the entry of t when the GPU wrote it, else 0
+const GfxExecFrame *mtl_exec_frame(void);   // GfxBackend.exec_frame
+void mtl_exec_frame_log(uint64_t frame, const tex_t *presented);     // the present: the replay counters every 600 frames

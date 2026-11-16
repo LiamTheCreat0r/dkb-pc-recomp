@@ -255,14 +255,18 @@ reconstruction and sharpening. `DKB_MVK_UPSCALE_BLIT=0`runs the shaders instead.
 
 Metal back end (in progress, issue 151): `DKB_GPU=metal` selects a native Metal 4 back end (`runtime/mtl_*.m`,
 Objective-C with ARC, built on macOS only and linked with Metal, QuartzCore and Foundation). It needs macOS 26 or later
-on Apple silicon and ends the process with a message otherwise. So far it has the device, the Metal 4 queue and a
-present to the window's `CAMetalLayer` (SDL's Metal view): the replay is the null back end's, so the game runs and the
-window stays black. Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
+on Apple silicon and ends the process with a message otherwise. It replays the game's command stream into Metal 4
+command buffers (`mtl_exec.m`, which reads the stream as the Vulkan replay does), keeps the pools as Metal buffers over
+the guest's own memory (`mtl_memory.m`: Apple silicon's memory is unified, so they need no copies) and the textures
+in a cache keyed like Vulkan's (`mtl_texture.m`), and presents to the window's `CAMetalLayer` (SDL's Metal view). It
+draws the title screen; what it does not replay yet is logged once (scissored clears, render targets in block-compressed
+formats, conditional rendering, occlusion counts, geometry stages). Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
 (Homebrew's `spirv-cross`, linked statically) to Metal shading language with one argument buffer per stage
 (`mtl_shader.m`); its pipelines read the NVN state as `vk_pipeline.c` does (`mtl_pipeline.m`). `DKB_GPU=metal
 build/dkb100/dkb --warm-shaders` builds a Metal pipeline for every pipeline and compute shader earlier runs recorded
 (`pipeline-keys.bin`, `shader-answers.bin`) and reports what fails; `DKB_MTL_DUMP=<folder>` writes each stage's MSL
-there. Pools, textures and the replay of draws come in the next steps. MoltenVK (`DKB_GPU=vulkan`, the default) is
+there, and `DKB_MTL_DUMP_FRAME=<n>` (with `DKB_MTL_DUMP_DIR`) writes every colour target and storage image frame n
+used as a PNG. MoltenVK (`DKB_GPU=vulkan`, the default) is
 unchanged and stays the default until the Metal back end matches it.
 
 ## Checks

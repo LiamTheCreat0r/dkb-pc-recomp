@@ -1,8 +1,7 @@
 // The Metal back end's device and window side (DKB_GPU=metal, macOS 26 and later on Apple silicon): the Metal 4
 // device, command queue, command allocators, residency set and shared event; the window's CAMetalLayer, which SDL's
-// Metal view puts behind the window's content (gfx_window_sdl.c wsys_metal_layer); and the present. For now the replay
-// is the null back end's (mtl_backend.m), so each present clears the drawable to black: the game's picture comes with
-// the texture and replay work.
+// Metal view puts behind the window's content (gfx_window_sdl.c wsys_metal_layer); and the present, which draws the
+// game's picture into a drawable.
 //
 // The device, queue, allocator and residency set set-up and the Metal 4 order of a present (waitForDrawable before the
 // commit, then signalDrawable and present; the layer's own residency set on the queue) are ported from MacNativeGames'
@@ -115,6 +114,32 @@ int mtl_device_init(void) {
 id<MTLDevice> mtl_device(void) { return g_dev; }
 id<MTL4CommandQueue> mtl_queue(void) { return g_q; }
 
+// ---- residency: g_res holds every pool buffer and texture; additions and removals take effect at the next commit
+static PlatMutex g_res_lock = PLAT_MUTEX_INIT;
+static int g_res_dirty;
+
+void mtl_residency_add(id<MTLAllocation> a) {
+    if (!a || !g_res) return;
+    plat_mutex_lock(&g_res_lock);
+    [g_res addAllocation:a];
+    g_res_dirty = 1;
+    plat_mutex_unlock(&g_res_lock);
+}
+
+void mtl_residency_remove(id<MTLAllocation> a) {
+    if (!a || !g_res) return;
+    plat_mutex_lock(&g_res_lock);
+    [g_res removeAllocation:a];
+    g_res_dirty = 1;
+    plat_mutex_unlock(&g_res_lock);
+}
+
+void mtl_residency_commit(void) {
+    plat_mutex_lock(&g_res_lock);
+    if (g_res_dirty) [g_res commit], g_res_dirty = 0;
+    plat_mutex_unlock(&g_res_lock);
+}
+
 // ---- the layer, on the window thread
 typedef struct { CAMetalLayer *layer; int w, h; } LayerSize;
 
@@ -184,8 +209,65 @@ const char *mtl_present_mode(void) {
 }
 
 // ---- present
-// Clears a drawable to black and presents it (g_ml held).
-static void present_frame(void) {
+// The game's picture goes into the drawable through a small render pipeline: a triangle that covers the fit rectangle
+// (gfx_window.c gfx_fit_rect, DKB_ASPECT) samples the cropped picture with a linear filter; the rest is cleared to
+// black. The one piece of hand-written MSL in the back end: a copy cannot scale.
+static const char *present_msl =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "vertex VOut present_vs(uint vid [[vertex_id]], constant float4 &r [[buffer(0)]]) {\n"
+    "    float2 p = float2((vid << 1) & 2, vid & 2);\n"
+    "    VOut o; o.pos = float4(p.x * 2 - 1, 1 - p.y * 2, 0, 1); o.uv = r.xy + p * r.zw; return o;\n"
+    "}\n"
+    "fragment float4 present_fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+    "    return t.sample(s, in.uv);\n"
+    "}\n";
+static id<MTLRenderPipelineState> g_blit;
+static id<MTL4ArgumentTable> g_ptab;
+static id<MTLSamplerState> g_psamp;
+static id<MTLBuffer> g_prect;                    // FRAMES float4 rectangles, one per allocator slot
+static int g_blit_failed;
+
+static int blit_init(void) {
+    if (g_blit || g_blit_failed) return g_blit != nil;
+    g_blit_failed = 1;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [g_dev newLibraryWithSource:@(present_msl) options:nil error:&err];
+    if (!lib) {
+        rt_log("mtl: the present shader does not compile (%s)", err.localizedDescription.UTF8String);
+        return 0;
+    }
+    id<MTL4Compiler> c = [g_dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&err];
+    MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
+    MTL4LibraryFunctionDescriptor *vf = [MTL4LibraryFunctionDescriptor new], *ff = [MTL4LibraryFunctionDescriptor new];
+    vf.library = lib, vf.name = @"present_vs", ff.library = lib, ff.name = @"present_fs";
+    d.vertexFunctionDescriptor = vf, d.fragmentFunctionDescriptor = ff;
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    g_blit = c ? [c newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:&err] : nil;
+    if (!g_blit) {
+        rt_log("mtl: the present pipeline failed (%s)", err.localizedDescription.UTF8String);
+        return 0;
+    }
+    MTL4ArgumentTableDescriptor *td = [MTL4ArgumentTableDescriptor new];
+    td.maxBufferBindCount = 1, td.maxTextureBindCount = 1, td.maxSamplerStateBindCount = 1;
+    g_ptab = [g_dev newArgumentTableWithDescriptor:td error:&err];
+    MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+    sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+    sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    sd.supportArgumentBuffers = YES;
+    g_psamp = [g_dev newSamplerStateWithDescriptor:sd];
+    g_prect = [g_dev newBufferWithLength:16 * FRAMES options:MTLResourceStorageModeShared];
+    mtl_residency_add(g_prect);
+    g_blit_failed = !g_ptab || !g_psamp || !g_prect;
+    return !g_blit_failed;
+}
+
+typedef struct { id<MTLTexture> tex; int crop[4], has_crop; } Job;
+static Job g_job;                                // the newest picture; g_pm
+
+// Draws the picture into a drawable and presents it (g_ml held).
+static void present_frame(id<MTLTexture> src, const int *crop) {
     uint64_t next = g_frame + 1;
     int slot = (int)(next % FRAMES);
     // The slot's allocator and command buffer were last used by present next - FRAMES
@@ -205,25 +287,50 @@ static void present_frame(void) {
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    // after every earlier submission of the queue, the game's frame among them
+    [enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+    if (src && blit_init()) {
+        int cw = (int)src.width, ch = (int)src.height, cx = 0, cy = 0;
+        if (crop && crop[2] > 0 && crop[3] > 0) {
+            cx = crop[0] > 0 ? crop[0] : 0, cy = crop[1] > 0 ? crop[1] : 0;
+            cw = crop[2], ch = crop[3];
+            if (cx + cw > (int)src.width) cw = (int)src.width - cx;
+            if (cy + ch > (int)src.height) ch = (int)src.height - cy;
+        }
+        int to[4];
+        gfx_fit_rect(cw, ch, (int)dr.texture.width, (int)dr.texture.height, to);
+        float *r = (float *)g_prect.contents + 4 * slot;
+        r[0] = (float)cx / (float)src.width, r[1] = (float)cy / (float)src.height;
+        r[2] = (float)cw / (float)src.width, r[3] = (float)ch / (float)src.height;
+        [enc setRenderPipelineState:g_blit];
+        [enc setViewport:(MTLViewport){to[0], to[1], to[2], to[3], 0, 1}];
+        [g_ptab setAddress:g_prect.gpuAddress + 16 * (uint64_t)slot atIndex:0];
+        [g_ptab setTexture:src.gpuResourceID atIndex:0];
+        [g_ptab setSamplerState:g_psamp.gpuResourceID atIndex:0];
+        [enc setArgumentTable:g_ptab atStages:MTLRenderStageVertex | MTLRenderStageFragment];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     [enc endEncoding];
     [cb endCommandBuffer];
+    mtl_residency_commit();
     id<MTL4CommandBuffer> list[] = {cb};
     [g_q commit:list count:1];
     [g_q signalDrawable:dr];
     [g_q signalEvent:g_ev value:next];
     [dr present];
     g_frame = next;
+    mtl_memory_frame(next > 2 ? next - 2 : 0);
 }
 
 // One present (the present thread). Skipped while the window has no area; the resize mark stays for the restore.
-static void present_one(void) {
+static void present_one(id<MTLTexture> src, const int *crop) {
     gfx_window_start();   // device, window and layer at the first present
     plat_rmutex_lock(&g_ml);
     if (!gfx_window_exiting() && g_layer) {
         gfx_window_settings_live(NULL);
         if (!wsys_minimized() && (!gfx_window_dirty() || layer_resize())) {
             @autoreleasepool {
-                present_frame();
+                present_frame(src, crop);
             }
         }
     }
@@ -241,20 +348,27 @@ static void present_main(void *arg) {
     for (;;) {
         while (g_handled == g_queued) plat_cond_wait(&g_pcv, &g_pm);
         uint64_t upto = g_queued;   // presents queued meanwhile go out as this one
+        Job j = g_job;
+        g_job.tex = nil;
         plat_mutex_unlock(&g_pm);
-        present_one();
+        present_one(j.tex, j.has_crop ? j.crop : NULL);
+        j.tex = nil;
         plat_mutex_lock(&g_pm);
         g_handled = upto;
         plat_cond_broadcast(&g_pcv);
     }
 }
 
-void mtl_present_queue(void) {
+void mtl_present_queue(const void *t, const int crop[4]) {
+    id<MTLTexture> src = nil;
+    if (t) src = mtl_texture_present_view(mtl_texture_get(t));
     plat_mutex_lock(&g_pm);
     if (!g_thread) {
         if (!plat_thread_spawn(present_main, NULL, "mtl present", 0)) rt_fatal("mtl: cannot start the present thread");
         g_thread = 1;
     }
+    g_job.tex = src, g_job.has_crop = crop != NULL;
+    if (crop) memcpy(g_job.crop, crop, sizeof g_job.crop);
     g_queued++;
     plat_cond_broadcast(&g_pcv);
     plat_mutex_unlock(&g_pm);
