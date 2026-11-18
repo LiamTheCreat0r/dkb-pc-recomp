@@ -155,7 +155,7 @@ static void dump_note(MtlTex *e, const view_t *v, int hv, int pass) {
 }
 // Replay counters since the last log (mtl_exec_frame_log): GfxBackend.exec_frame's, and why draws were skipped.
 static GfxExecFrame F;
-static uint64_t skip_shader, skip_pipe, skip_off, skip_pass, uploads;
+static uint64_t skip_shader, skip_pipe, skip_geom, skip_off, skip_pass, uploads;
 static PlatMutex g_lock = PLAT_MUTEX_INIT;   // one submission's replay at a time
 static int g_init;
 static id<MTLBuffer> g_zero;                 // 64 KiB of zeros: unbacked bindings and the zero vertex attribute
@@ -1182,12 +1182,31 @@ static void set_fixed(void) {
 }
 
 // Everything a draw needs bound; returns the pipeline, NULL to skip the draw.
+// 1: the bound program has a lowered NVN 2 passthrough geometry stage this draw needs (the subset vk_exec_draw.c
+// geometry_draw admits). Metal has no geometry stage, and the vertex and fragment stages alone draw black, which painted
+// the terrain over: such a draw is dropped, as it is on MoltenVK. Issue #151 step 7 replaces the stage for both back ends.
+static int needs_geometry(int prim) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("DKB_NATIVE_GS");
+    const uint8_t *ctl, *code, *fctl, *fcode;
+    uint32_t len, flen, sph[5];
+    if (!on || !find_stage(X.prog, NVN_STAGE_GS, &ctl, &code, &len) || !nvn2_origin(code)) return 0;
+    if (len < 0x30 + 0x60 || !find_stage(X.prog, NVN_STAGE_FS, &fctl, &fcode, &flen) ||
+        vk_geometry_input((uint32_t)prim) != GFX_GEOMETRY_TRIANGLES) return 0;
+    memcpy(sph, code + 0x30, sizeof sph);
+    return (sph[0] & (1u << 24)) && sph[2] >> 24 == 1 && (sph[3] >> 24 & 15) == 7 && (sph[4] & 0xfff) == 1;
+}
+
 static const MtlPipe *draw_prepare(int prim) {
     F.draws_seen++;
     if (X.render_disabled) return skip_off++, NULL;
     if (!X.prog) {
         WARN("a draw without a bound program is skipped");
         return NULL;
+    }
+    if (needs_geometry(prim)) {
+        WARN("draws that need a geometry stage are skipped: Metal has none");
+        return skip_geom++, NULL;
     }
     int has_vs, has_fs;
     const GfxShader *vs = shader_for(NVN_STAGE_VS, &has_vs), *fs = shader_for(NVN_STAGE_FS, &has_fs);
@@ -2166,14 +2185,14 @@ void mtl_exec_frame_log(uint64_t frame, const tex_t *presented) {
     if (frame > 3 && frame % 600) return;
     plat_mutex_lock(&g_lock);
     rt_log("mtl: frame %llu: %llu submits, %llu passes, %llu of %llu draws (skipped: %llu shader, %llu pipeline, %llu "
-           "render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies",
+           "geometry, %llu render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies",
            (unsigned long long)frame, (unsigned long long)F.submits, (unsigned long long)F.passes,
            (unsigned long long)F.draws, (unsigned long long)F.draws_seen, (unsigned long long)skip_shader,
-           (unsigned long long)skip_pipe, (unsigned long long)skip_off, (unsigned long long)skip_pass,
+           (unsigned long long)skip_pipe, (unsigned long long)skip_geom, (unsigned long long)skip_off, (unsigned long long)skip_pass,
            (unsigned long long)F.dispatches, (unsigned long long)F.clears, (unsigned long long)uploads,
            (unsigned long long)twin_copies);
     memset(&F, 0, sizeof F);
-    skip_shader = skip_pipe = skip_off = skip_pass = uploads = twin_copies = 0;
+    skip_shader = skip_pipe = skip_geom = skip_off = skip_pass = uploads = twin_copies = 0;
     plat_mutex_unlock(&g_lock);
 }
 
