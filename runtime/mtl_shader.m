@@ -61,6 +61,34 @@ static int plan_args(const GfxShader *s, MtlArg *a, int cap, uint32_t *ids) {
     return n;
 }
 
+// Direct bindings instead (compute stages): the support and uniform and storage buffers take buffer slots from 0, the
+// textures and images texture slots from 0, a combined texture's samplers sampler slots from 0, in the same order.
+// Apple's compiler runs out of memory on some of the game's longest compute shaders when their resources come through an
+// argument buffer (one of them crashed it after three minutes, the same module with direct bindings built in 38 s).
+// -1 when the stage needs more slots than Metal has (30 buffers below the size list's slot, 128 textures, 16 samplers).
+static int plan_direct(const GfxShader *s, MtlArg *a, int cap, uint32_t *nbuf) {
+    int n = 0;
+    uint32_t b = 0, t = 0, sm = 0;
+    a[n++] = (MtlArg){.kind = MTL_ARG_SUPPORT, .count = 1, .at = b++, .samp_at = ~0u, .size_slot = ~0u};
+    for (int k = 0; k < GFX_RES_KINDS; k++) {
+        const GfxShaderRes *r;
+        int m = gfx_shader_resources(s, k, &r);
+        for (int i = 0; i < m; i++) {
+            if (n == cap) return -1;
+            uint16_t count = r[i].count ? r[i].count : 1;
+            int combined = k == GFX_RES_TEX && (r[i].type & 0xff) != 2 && !r[i].separate;
+            a[n] = (MtlArg){.kind = (uint8_t)k, .count = count, .samp_at = ~0u, .size_slot = ~0u, .res = &r[i]};
+            if (k == GFX_RES_UBO || k == GFX_RES_SSBO) a[n].at = b, b += count;
+            else a[n].at = t, t += count;
+            if (combined) a[n].samp_at = sm, sm += count;
+            n++;
+        }
+    }
+    if (b > MTL_SIZES_BUFFER || t > 128 || sm > 16) return -1;
+    *nbuf = b;
+    return n;
+}
+
 // Byte offset of every [[id(n)]] member of the argument buffer struct of set 0 in msl, from its declaration order:
 // buffer pointers, textures and samplers take 8 bytes each (tier 2), arrays 8 per element. off[n] is ~0u for an id
 // the struct lacks; *sizes_at is the byte offset of the buffer-size list's pointer (~0u: none). Returns the struct's
@@ -141,8 +169,8 @@ static uint32_t *rewrite(const GfxShader *s, const MtlVariant *v, const uint32_t
 
 // MSL of s in variant v with the argument ids of a[0..n); NULL with why filled on failure. *entry: the entry point's
 // MSL name.
-static char *translate(const GfxShader *s, const MtlVariant *v, const MtlArg *a, int n, char *entry, size_t entry_cap,
-                       char *why, size_t cap) {
+static char *translate(const GfxShader *s, const MtlVariant *v, const MtlArg *a, int n, int direct, char *entry,
+                       size_t entry_cap, char *why, size_t cap) {
     int flip_y = v && v->flip_y;
     int stage = gfx_shader_stage(s);
     SpvExecutionModel model = model_of(stage);
@@ -185,20 +213,20 @@ static char *translate(const GfxShader *s, const MtlVariant *v, const MtlArg *a,
         goto done;
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_VERSION, 30100);
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_PLATFORM, SPVC_MSL_PLATFORM_MACOS);
-    spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_ARGUMENT_BUFFERS, SPVC_TRUE);
+    spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_ARGUMENT_BUFFERS, direct ? SPVC_FALSE : SPVC_TRUE);
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_ARGUMENT_BUFFERS_TIER, 1);   // tier 2
     // every reflected descriptor keeps its id, whether the code reads it or not: the layout is the plan's
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_FORCE_ACTIVE_ARGUMENT_BUFFER_RESOURCES, SPVC_TRUE);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_TEXTURE_BUFFER_NATIVE, SPVC_TRUE);
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_BUFFER_SIZE_BUFFER_INDEX, MTL_SIZES_BUFFER);
     spvc_compiler_options_set_uint(o, SPVC_COMPILER_OPTION_MSL_FIXED_SUBGROUP_SIZE, 32);   // the translator assumes 32
-    spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_INVARIANT_FP_MATH, SPVC_TRUE);
+    spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_INVARIANT_FP_MATH, SPVC_FALSE);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_FLIP_VERTEX_Y, flip_y && stage == GFX_STAGE_VS);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION, stage == GFX_STAGE_VS && v && v->minus_w);
     spvc_compiler_options_set_bool(o, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN,
                                    stage == GFX_STAGE_VS && v && v->points);
     if (spvc_compiler_install_compiler_options(comp, o) != SPVC_SUCCESS) goto done;
-    {
+    if (!direct) {
         spvc_msl_resource_binding_2 b;
         spvc_msl_resource_binding_init_2(&b);
         b.stage = model, b.desc_set = 0, b.binding = SPVC_MSL_ARGUMENT_BUFFER_BINDING, b.msl_buffer = MTL_ARG_BUFFER;
@@ -231,7 +259,7 @@ char *mtl_shader_msl(const GfxShader *s, const MtlVariant *v, char *why, size_t 
         snprintf(why, cap, "more than %d descriptors", MAX_IDS);
         return NULL;
     }
-    return translate(s, v, a, n, entry, sizeof entry, why, cap);
+    return translate(s, v, a, n, 0, entry, sizeof entry, why, cap);
 }
 
 // ---- the cache: one MtlShader per (shader, variant)
@@ -270,16 +298,41 @@ static void tab_put(const GfxShader *s, const MtlVariant *v, MtlShader *m) {
     tab[i] = (Ent){s, *v, m, m == NULL};
 }
 
+// Compiles msl into m (its library and entry point); frees msl, and m when the compile fails (logged). 1: compiled.
+static int finish(MtlShader *m, char *msl, const char *entry) {
+    const GfxShader *s = m->src;
+    @autoreleasepool {
+        NSError *err = nil;
+        MTLCompileOptions *co = [MTLCompileOptions new];
+        co.languageVersion = MTLLanguageVersion3_1;
+        co.mathMode = MTLMathModeSafe;            // NaN and infinity as the SPIR-V means them
+        co.preserveInvariance = YES;              // invariant positions match across passes
+        id<MTLLibrary> lib = [mtl_device() newLibraryWithSource:@(msl) options:co error:&err];
+        if (!lib) {
+            const char *e = err.localizedDescription.UTF8String;
+            rt_log("mtl: shader %016llx (stage %d) does not compile: %.400s", (unsigned long long)gfx_shader_spirv_fnv(s),
+                   m->stage, e ? e : "?");
+            free(m->args), free(m), free(msl);
+            return 0;
+        }
+        m->lib = lib;
+        m->entry = @(entry);
+    }
+    free(msl);
+    return 1;
+}
+
 static MtlShader *build(const GfxShader *s, const MtlVariant *v) {
     char why[512] = "", entry[64] = "";
     MtlArg a[256];
-    uint32_t ids = 0;
-    int n = plan_args(s, a, 256, &ids);
+    uint32_t ids = 0, nbuf = 0;
+    int direct = gfx_shader_stage(s) == GFX_STAGE_CS, n = direct ? plan_direct(s, a, 256, &nbuf) : -1;
+    if (n < 0) direct = 0, n = plan_args(s, a, 256, &ids);
     if (n < 0) {
         rt_log("mtl: shader %016llx has more than %d descriptors", (unsigned long long)gfx_shader_spirv_fnv(s), MAX_IDS);
         return NULL;
     }
-    char *msl = translate(s, v, a, n, entry, sizeof entry, why, sizeof why);
+    char *msl = translate(s, v, a, n, direct, entry, sizeof entry, why, sizeof why);
     if (!msl) {
         rt_log("mtl: shader %016llx (stage %d) has no MSL: %s", (unsigned long long)gfx_shader_spirv_fnv(s),
                gfx_shader_stage(s), why);
@@ -295,6 +348,18 @@ static MtlShader *build(const GfxShader *s, const MtlVariant *v) {
             FILE *f = fopen(path, "wb");
             if (f) fputs(msl, f), fclose(f);
         }
+    }
+    if (direct) {   // slots as planned; the size list, when the stage reads one, is indexed by buffer slot
+        MtlShader *m = calloc(1, sizeof *m);
+        m->src = s, m->stage = gfx_shader_stage(s), m->n_args = (uint32_t)n, m->direct = 1;
+        m->args = malloc((size_t)n * sizeof *m->args);
+        memcpy(m->args, a, (size_t)n * sizeof *a);
+        if (strstr(msl, "spvBufferSizeConstants")) {
+            m->n_sizes = nbuf;
+            for (int i = 0; i < n; i++)
+                if (a[i].kind == GFX_RES_SSBO) m->args[i].size_slot = a[i].at;
+        }
+        return finish(m, msl, entry) ? m : NULL;
     }
     uint32_t *off = malloc((ids + 1) * sizeof *off), sizes_at = ~0u;
     uint32_t bytes = off ? msl_layout(msl, off, ids, &sizes_at) : 0;
@@ -326,25 +391,7 @@ static MtlShader *build(const GfxShader *s, const MtlVariant *v) {
         m->vs_inputs = gfx_shader_inputs(s, io);
     }
     free(off);
-    @autoreleasepool {
-        NSError *err = nil;
-        MTLCompileOptions *co = [MTLCompileOptions new];
-        co.languageVersion = MTLLanguageVersion3_1;
-        co.mathMode = MTLMathModeSafe;            // NaN and infinity as the SPIR-V means them
-        co.preserveInvariance = YES;              // invariant positions match across passes
-        id<MTLLibrary> lib = [mtl_device() newLibraryWithSource:@(msl) options:co error:&err];
-        if (!lib) {
-            const char *e = err.localizedDescription.UTF8String;
-            rt_log("mtl: shader %016llx (stage %d) does not compile: %.400s", (unsigned long long)gfx_shader_spirv_fnv(s),
-                   m->stage, e ? e : "?");
-            free(m->args), free(m), free(msl);
-            return NULL;
-        }
-        m->lib = lib;
-        m->entry = @(entry);
-    }
-    free(msl);
-    return m;
+    return finish(m, msl, entry) ? m : NULL;
 }
 
 const MtlShader *mtl_shader(const GfxShader *s, const MtlVariant *var) {

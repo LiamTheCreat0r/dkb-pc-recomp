@@ -52,6 +52,9 @@ typedef struct MtlShader {
     // [[buffer(MTL_SIZES_BUFFER)]], which the entry point declares. n_sizes 0: no list.
     uint32_t n_sizes, sizes_at;
     uint32_t vs_inputs;                     // VS: the attribute Locations it reads
+    // direct: no argument buffer; MtlArg.at is a buffer slot (buffers) or texture slot (textures, images) and samp_at
+    // a sampler slot, set in the stage's argument table (mtl_shader.m plan_direct); the size list is indexed by buffer slot
+    int direct;
 } MtlShader;
 // What a pipeline changes in one of its stages before the translation (the word-level rewrites of spirv_rewrite.c, as
 // vk_pipeline.c create_graphics applies them). Zero-filled: the stage as the translator wrote it.
