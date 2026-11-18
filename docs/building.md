@@ -259,15 +259,15 @@ on Apple silicon and ends the process with a message otherwise. It replays the g
 command buffers (`mtl_exec.m`, which reads the stream as the Vulkan replay does), keeps the pools as Metal buffers over
 the guest's own memory (`mtl_memory.m`: Apple silicon's memory is unified, so they need no copies) and the textures
 in a cache keyed like Vulkan's (`mtl_texture.m`), and presents to the window's `CAMetalLayer` (SDL's Metal view). It
-draws the title screen; what it does not replay yet is logged once (render targets in block-compressed formats,
-conditional rendering, occlusion counts, geometry stages, scaled texture copies). Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
+draws the title screen and gameplay. On an M4 at 1080p, the first area of the game runs at about 22 fps, against about
+37 fps on MoltenVK at the same place. What it does not replay yet is logged once (render targets in block-compressed
+formats, conditional rendering, occlusion counts, partial `ClearTexture`). Draws that need a geometry stage are dropped,
+as they are on MoltenVK. Its shaders go through the same SPIR-V rewrites as Vulkan's (`gfx_spirv.c`), then SPIRV-Cross
 (Homebrew's `spirv-cross`, linked statically) to Metal shading language with one argument buffer per stage
 (`mtl_shader.m`); its pipelines read the NVN state as `vk_pipeline.c` does (`mtl_pipeline.m`). `DKB_GPU=metal
 build/dkb100/dkb --warm-shaders` builds a Metal pipeline for every pipeline and compute shader earlier runs recorded
 (`pipeline-keys.bin`, `shader-answers.bin`) and reports what fails; `DKB_MTL_DUMP=<folder>` writes each stage's MSL
-there, and `DKB_MTL_DUMP_FRAME=<n>` (with `DKB_MTL_DUMP_DIR`) writes every colour target and storage image frame n
-used as a PNG. MoltenVK (`DKB_GPU=vulkan`, the default) is
-unchanged and stays the default until the Metal back end matches it.
+there. MoltenVK (`DKB_GPU=vulkan`, the default) is unchanged and stays the default until the Metal back end matches it.
 
 ## Checks
 
