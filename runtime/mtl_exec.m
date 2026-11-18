@@ -1869,7 +1869,7 @@ static void replay(uint64_t handle) {
         case OP_END: return;
         case OP_BEGIN: case OP_WAIT_SYNC: break;
         case OP_JUMP: h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target; continue;
-        case OP_CALL: break;
+        case OP_CALL: replay(((const p_jump *)a)->target); break;   // DKB_CALL_REF: the called recording, in place
         case OP_SET_RT: set_rt(a); break;
         case OP_CLEAR_COLOR: clear_color(a); break;
         case OP_CLEAR_DS: clear_ds(a); break;
