@@ -1609,6 +1609,10 @@ static int sub_resolve(const tex_t *t, const view_t *v, int hv, const NVNcopyReg
     if (s->level >= s->tex.mipmapLevelCount || r->xoffset < 0 || r->yoffset < 0 || !s->w || !s->h || s->x + s->w > lw ||
         s->y + s->h > lh)
         return 0;
+    // A texture first met here has just queued the upload of its storage. It goes before the copy: recorded after it,
+    // the upload put the storage's bytes (zeros, for a texture the game fills by copies) over the layers the copy wrote,
+    // and Apple's GPU shows zeroed ASTC blocks as magenta.
+    uploads_flush();
     return 1;
 }
 
@@ -1807,6 +1811,7 @@ static void op_clear_tex(const p_clear_tex *p) {
         return;
     }
     clears_flush();
+    uploads_flush();   // as in sub_resolve: an upload recorded after the clear would undo it
     pass_end();
     if (X.comp) [X.comp endEncoding], X.comp = nil;
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
