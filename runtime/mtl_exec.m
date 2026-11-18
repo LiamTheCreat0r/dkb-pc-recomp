@@ -28,6 +28,7 @@
 #include "mtl.h"
 #include "mtl_int.h"
 #include "nvn_api.h"
+#include "nvn_hmap.h"
 #include "nvn_tex.h"
 #include "platform/platform.h"
 #include "vk.h"
@@ -636,6 +637,15 @@ static uint8_t type_of_handle(uint64_t h) {
 typedef struct { uint64_t serial; int st; uint32_t mask; } SlotMask;
 static SlotMask g_slotm[4096];
 
+// The shaders the replay already resolved, per (program serial, stage, answers), as vk_exec_draw.c shader_for keeps them:
+// gfx_shader_get hashes the stage's whole code with SHA-256 to build its key, which at thousands of draws a frame took
+// most of the replay thread (gameplay ran at 3 fps). A set keeps its most recently used way in front. The replay holds
+// g_lock, so one table serves every submission.
+#define SHADER_SETS 2048
+#define SHADER_WAYS 4
+typedef struct { uint64_t serial; int st, used; GfxShaderAnswers a; const GfxShader *s; } ShaderEnt;
+static ShaderEnt g_shaders[SHADER_SETS][SHADER_WAYS];
+
 static const GfxShader *shader_for(int st, int *present) {
     const uint8_t *ctl, *code;
     uint32_t len;
@@ -660,12 +670,31 @@ static const GfxShader *shader_for(int st, int *present) {
         a.tex_type[slot] = type_of_handle(X.tex[st][slot]);
         a.img_type[slot] = type_of_handle(X.img[st][slot]);
     }
+    ShaderEnt *set = NULL;
+    if (serial) {
+        uint64_t h = (serial * 0x9E3779B97F4A7C15ull ^ (uint64_t)st) ^ nvn_hm_hash(&a, sizeof a);   // a is zero-padded
+        set = g_shaders[(h ^ h >> 29) & (SHADER_SETS - 1)];
+        for (int w = 0; w < SHADER_WAYS && set[w].used; w++) {
+            ShaderEnt *e = &set[w];
+            if (e->serial != serial || e->st != st || memcmp(&e->a, &a, sizeof a)) continue;
+            if (w) {
+                ShaderEnt hit = *e;
+                memmove(&set[1], &set[0], (size_t)w * sizeof *set);
+                set[0] = hit;
+            }
+            return set[0].s;
+        }
+    }
     int gs = st == NVN_STAGE_VS ? GFX_STAGE_VS : st == NVN_STAGE_FS ? GFX_STAGE_FS : st == NVN_STAGE_CS ? GFX_STAGE_CS : -1;
     if (gs < 0) return NULL;
     const GfxShader *s = gfx_shader_get(gs, ctl, code, len, NULL, &a);
     if (s && serial && mask == ~0u) *m = (SlotMask){serial, st, gfx_shader_slot_mask(s)};
     if (!s) WARN("a stage %d shader of program %llu failed to translate: draws with it are skipped", st,
                  (unsigned long long)serial);
+    else if (set) {   // in front, the least recently used way drops out
+        memmove(&set[1], &set[0], (SHADER_WAYS - 1) * sizeof *set);
+        set[0] = (ShaderEnt){.serial = serial, .st = st, .used = 1, .a = a, .s = s};
+    }
     return s;
 }
 
@@ -1079,7 +1108,7 @@ static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu, id<M
                                                         : mtl_sampler_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff));
                     }
                 }
-                if (t && !img && st != NVN_STAGE_CS && !getenv("DKB_MTL_NO_TWIN") && attached(t)) {   // a feedback loop
+                if (t && !img && st != NVN_STAGE_CS && attached(t)) {   // a feedback loop
                     id<MTLTexture> tw = feedback_view(t);
                     if (tw) t = tw;
                 }
