@@ -467,6 +467,17 @@ static MtlTex *slot_tex(const dpool_ref *pool, int slot, view_t *v, int *has_vie
     if (!s || s->kind != 1 || !s->t.mem) return NULL;
     *v = s->v, *has_view = s->has_view;
     if (obj) *obj = s->t;
+    // An entry serves every texture object at its storage whatever their swizzles (make_key), and keeps the descriptor of
+    // the first one met: the swizzle this slot's object asks for travels with the view. Taken from the first object, a
+    // shadow texture of the HUD read alpha one instead of its red channel and drew solid dark boxes.
+    if (!*has_view) memset(v, 0, sizeof *v);
+    if (!v->set_swizzle) {
+        const nvn_texdesc *d = &s->t.d;
+        int own_swizzle = d->swizzle_r || d->swizzle_g || d->swizzle_b || d->swizzle_a;
+        v->swz[0] = own_swizzle ? d->swizzle_r : NVN_TEXTURE_SWIZZLE_R, v->swz[1] = own_swizzle ? d->swizzle_g : NVN_TEXTURE_SWIZZLE_G;
+        v->swz[2] = own_swizzle ? d->swizzle_b : NVN_TEXTURE_SWIZZLE_B, v->swz[3] = own_swizzle ? d->swizzle_a : NVN_TEXTURE_SWIZZLE_A;
+        v->set_swizzle = 1, *has_view = 1;
+    }
     TexKey k;
     make_key(&s->t, &k);
     uint64_t h = fnv(&k, sizeof k);
