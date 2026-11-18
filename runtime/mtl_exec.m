@@ -1034,8 +1034,21 @@ static void put_samp(Sink *k, uint32_t at, uint32_t i, id<MTLSamplerState> s) {
 
 // The resources of one stage: written into a new argument buffer in scratch, whose GPU address is returned (0: the
 // stage reads nothing), or, with direct bindings, set in tab (0 returned). *sizes_gpu: the buffer-size list, 0 none.
+// What a sampled texture handle resolved to, so that the thousands of draws of a submission that bind the same handles
+// look each one up once. Good while mtl_texture_generation stands still; the entries' views outlive that.
+typedef struct {
+    uint64_t h, pool, samp_pool;
+    uint32_t gen;
+    uint16_t type;
+    uint8_t separate, used;
+    __unsafe_unretained id<MTLTexture> t;
+    __unsafe_unretained id<MTLSamplerState> s;
+} TexMemo;
+static TexMemo g_texmemo[8192];
+
 static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu, id<MTL4ArgumentTable> tab) {
     *sizes_gpu = 0;
+    uint32_t tex_gen = mtl_texture_generation();
     if (!m->direct && !m->arg_bytes) return 0;
     uint64_t gpu = 0, sgpu = 0;
     Sink sink = {NULL, m->direct ? tab : nil};
@@ -1091,7 +1104,16 @@ static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu, id<M
                 uint64_t h = img ? (slot >= 0 && slot < 32 ? X.img[st][slot] : 0) : (slot >= 0 && slot < 128 ? X.tex[st][slot] : 0);
                 id<MTLTexture> t = nil;
                 id<MTLSamplerState> s = nil;
-                if (h) {
+                TexMemo *tm = NULL;
+                int known = 0;
+                if (h && !img) {
+                    uint64_t mh = (h ^ (uint64_t)r->type << 48) * 0x9E3779B97F4A7C15ull;
+                    tm = &g_texmemo[mh >> 51];
+                    known = tm->used && tm->h == h && tm->gen == tex_gen && tm->type == r->type &&
+                            tm->separate == (r->separate != 0) && tm->pool == X.tex_pool.addr && tm->samp_pool == X.samp_pool.addr;
+                    if (known) t = tm->t, s = tm->s;
+                }
+                if (h && !known) {
                     view_t v;
                     int hv = 0;
                     MtlTex *e = mtl_texture_by_id(&X.tex_pool, (int)(h & 0xfffff), &v, &hv);
@@ -1107,6 +1129,9 @@ static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu, id<M
                         s = depth && !(r->type & 0x400) ? mtl_sampler_point_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff))
                                                         : mtl_sampler_by_id(&X.samp_pool, (int)(h >> 20 & 0xfff));
                     }
+                    if (tm && t)
+                        *tm = (TexMemo){.h = h, .pool = X.tex_pool.addr, .samp_pool = X.samp_pool.addr, .gen = tex_gen, .type = r->type,
+                                        .separate = r->separate != 0, .used = 1, .t = t, .s = s};
                 }
                 if (t && !img && st != NVN_STAGE_CS && attached(t)) {   // a feedback loop
                     id<MTLTexture> tw = feedback_view(t);
@@ -1182,6 +1207,21 @@ static void set_fixed(void) {
 }
 
 // Everything a draw needs bound; returns the pipeline, NULL to skip the draw.
+// The pipeline of a state met before, without filling and hashing the pipeline key: draws repeat few states. The replay
+// holds g_lock, so one table serves every submission.
+typedef struct { VkPipeState s; const MtlPipe *p; } PipeMemo;
+static PipeMemo g_pipememo[4096];
+
+static const MtlPipe *pipe_memo(const VkPipeState *s) {
+    uint64_t h = ((uintptr_t)s->vs ^ (uintptr_t)s->fs << 7 ^ (uint64_t)s->prim << 3 ^ (uint64_t)s->color_fmt[0] << 40 ^
+                  (uint64_t)s->color.blend_en << 32) * 0x9E3779B97F4A7C15ull;
+    PipeMemo *m = &g_pipememo[h >> 52];
+    if (m->p && !memcmp(&m->s, s, sizeof *s)) return m->p;
+    const MtlPipe *p = mtl_pipeline_graphics(s);
+    if (p) m->s = *s, m->p = p;
+    return p;
+}
+
 // 1: the bound program has a lowered NVN 2 passthrough geometry stage this draw needs (the subset vk_exec_draw.c
 // geometry_draw admits). Metal has no geometry stage, and the vertex and fragment stages alone draw black, which painted
 // the terrain over: such a draw is dropped, as it is on MoltenVK. Issue #151 step 7 replaces the stage for both back ends.
@@ -1217,7 +1257,7 @@ static const MtlPipe *draw_prepare(int prim) {
     s.prim = (uint8_t)prim;
     s.depth_minus_w = (uint8_t)(nvn_depth_minus_w() != 0);
     s.y_flip = 1;
-    const MtlPipe *p = mtl_pipeline_graphics(&s);
+    const MtlPipe *p = pipe_memo(&s);
     if (!p) {
         WARN("a render pipeline could not be built: draws with it are skipped");
         return skip_pipe++, NULL;

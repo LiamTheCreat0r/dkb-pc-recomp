@@ -188,7 +188,16 @@ static MtlTex *create(const tex_t *t, const TexKey *k) {
 // differs from the one taken before its last upload. The game writes glyphs into its font atlas while it runs.
 static uint32_t epoch = 1;
 
-void mtl_texture_new_epoch(void) { __atomic_add_fetch(&epoch, 1, __ATOMIC_RELAXED); }
+// Moves whenever a descriptor, a texture's life or its storage may have changed: what the replay remembers of a texture
+// handle (mtl_exec.m TexMemo) holds only while this stands still.
+static uint32_t generation;
+uint32_t mtl_texture_generation(void) { return __atomic_load_n(&generation, __ATOMIC_RELAXED); }
+static void generation_next(void) { __atomic_add_fetch(&generation, 1, __ATOMIC_RELAXED); }
+
+void mtl_texture_new_epoch(void) {
+    __atomic_add_fetch(&epoch, 1, __ATOMIC_RELAXED);
+    generation_next();
+}
 
 static inline uint64_t rotl64(uint64_t x, int r) { return x << r | x >> (64 - r); }
 
@@ -392,6 +401,7 @@ int mtl_texture_gpu_written(const tex_t *t, MtlTex **out) {
 }
 
 void mtl_texture_release(const tex_t *t) {
+    generation_next();
     if (!t || !t->mem) return;
     TexKey k;
     make_key(t, &k);
@@ -406,6 +416,7 @@ void mtl_texture_release(const tex_t *t) {
 // rendered into them since their upload (MacNativeGames nvn_mtl.m tex_mtl's "GPU-owned" rule, as vk_texture.c keeps
 // it): their image is newer than the storage, which no write-back has updated.
 void mtl_texture_guest_written(uint64_t addr, uint64_t size) {
+    generation_next();
     mtl_tex_lock();
     for (int i = 0; i < TB; i++)
         for (MtlTex *e = by_key[i]; e; e = e->next) {
@@ -441,6 +452,7 @@ static Slot *slot_at(uint64_t at, int make) {   // lock held
 }
 
 void mtl_texture_register(const dpool_ref *pool, int slot, const tex_t *t, const view_t *v) {
+    generation_next();
     if (!pool || slot < 0 || (uint32_t)slot >= pool->count) return;
     mtl_tex_lock();
     Slot *s = slot_at(pool->addr + (uint64_t)slot * NVN_DESCRIPTOR_BYTES, 1);
@@ -451,6 +463,7 @@ void mtl_texture_register(const dpool_ref *pool, int slot, const tex_t *t, const
 }
 
 void mtl_sampler_register(const dpool_ref *pool, int slot, const samp_par *p) {
+    generation_next();
     if (!pool || slot < 0 || (uint32_t)slot >= pool->count) return;
     mtl_tex_lock();
     Slot *s = slot_at(pool->addr + (uint64_t)slot * NVN_DESCRIPTOR_BYTES, 1);
