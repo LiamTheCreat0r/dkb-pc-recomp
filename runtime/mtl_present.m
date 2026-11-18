@@ -311,40 +311,15 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
     [enc endEncoding];
-    // every 300 presents: the middle row of the drawable read back, logged as its mean colour (whether the present
-    // drew into the drawable at all)
-    static id<MTLBuffer> probe;
-    int probing = next % 300 == 1;
-    if (probing) {
-        if (!probe) probe = [g_dev newBufferWithLength:4 * 4096 options:MTLResourceStorageModeShared], mtl_residency_add(probe);
-        NSUInteger w = dr.texture.width < 4096 ? dr.texture.width : 4096;
-        id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
-        [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
-        [ce copyFromTexture:dr.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, dr.texture.height / 2, 0)
-                 sourceSize:MTLSizeMake(w, 1, 1) toBuffer:probe destinationOffset:0 destinationBytesPerRow:4 * w
-           destinationBytesPerImage:4 * w];
-        [ce endEncoding];
-    }
     [cb endCommandBuffer];
     mtl_residency_commit();
     id<MTL4CommandBuffer> list[] = {cb};
     MTL4CommitOptions *opts = [MTL4CommitOptions new];
     uint64_t n = next;
-    NSUInteger pw = dr.texture.width < 4096 ? dr.texture.width : 4096;
-    id<MTLBuffer> pb = probe;
-    int has_src = src != nil;
     [opts addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
         if (f.error) {
             static int errs;
             if (errs++ < 8) rt_log("mtl: present %llu failed on the GPU: %s", (unsigned long long)n, f.error.localizedDescription.UTF8String);
-        }
-        if (probing && pb) {
-            const uint8_t *p = pb.contents;
-            uint64_t s[3] = {0, 0, 0};
-            for (NSUInteger i = 0; i < pw; i++) s[0] += p[4 * i + 2], s[1] += p[4 * i + 1], s[2] += p[4 * i];
-            rt_log("mtl: present %llu: drawable middle row mean rgb %llu %llu %llu (%s)", (unsigned long long)n,
-                   (unsigned long long)(s[0] / pw), (unsigned long long)(s[1] / pw), (unsigned long long)(s[2] / pw),
-                   has_src ? "game picture drawn" : "no picture");
         }
     }];
     [g_q commit:list count:1 options:opts];
