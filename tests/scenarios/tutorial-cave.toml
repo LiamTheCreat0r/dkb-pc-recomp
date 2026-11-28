@@ -3,6 +3,9 @@
 description = "tutorial cave from a save, standing still; destructible terrain in view"
 save = "tutorial-cave"
 input = "tools/input/dkb-title-to-save.txt"
+# The run's profile copy starts at the cave's entrance whatever stage the private save was last in: a save copied in
+# from later play (one on 25 November was in LakeLevelStage) made every run of this scenario measure the Lagoon.
+warp = "GroundLevelStage"
 seconds = 75
 
 [env]
