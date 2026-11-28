@@ -140,6 +140,7 @@ typedef struct {
     unsigned index;
     uint64_t offset;
     double fraction;
+    float src_hist[6][3];          // per channel, the input samples before the current one (the resampler's taps)
     int32_t loops_done;
     uint64_t played;
     uint32_t consumed, drops;

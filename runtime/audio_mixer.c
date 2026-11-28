@@ -30,6 +30,7 @@
 #include "audio_effects.h"
 #include "audio_reverb.h"
 #include "audren.h"
+#include "third_party/eglantine/audio_resample_lut.h"
 #include "host.h"
 #include "ipc.h"
 
@@ -576,19 +577,85 @@ static void walk_step(Walk *w) {   /* the same transitions as advance_voice in a
     if (b->end_of_stream) w->ended = 1;
     walk_skip_empty(w);
 }
-/* Decodes `frames` output samples per channel into out[c][k]; the renderer advances the voice afterwards by the same amount. */
+/* Decodes `frames` output samples per channel into out[c][k]; the renderer advances the voice afterwards by the same amount.
+   The sample rate conversion is the audio renderer's (Eglantine audio_core/renderer/command/resample/resample.cpp,
+   Resample), chosen by the voice's src_quality: Medium (the default) a 4-tap and High an 8-tap polyphase filter of 128
+   phases, whose table follows the source-to-output ratio (a low-pass one when the voice is played faster than the
+   output rate), Low the nearer of two samples. Linear interpolation, used before, let a voice raised in pitch alias:
+   on a player's dump (#576) tones at 19 and 22 kHz sat 11 dB below the loudest line, heard as a constant hiss.
+   The input is gathered first: the voice's last samples (src_hist), the current one and those after it, read by a
+   walk ahead of w, which keeps w's DSP-ADPCM state where the old loop left it. DKB_AUDIO_SRC=linear restores that. */
 static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAME], int frames) {
+    static int linear = -1;
+    if (linear < 0) { const char *e = cfg_get("DKB_AUDIO_SRC"); linear = e && !strcmp(e, "linear"); }
     const double step = v->in.sample_rate * (v->in.pitch > 0 ? v->in.pitch : 1.0) / r->param.sample_rate;
     Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm.history[0], v->adpcm.history[1], v->adpcm.buffer, v->adpcm.at};
     memcpy(w.valid, v->valid, sizeof w.valid);
     walk_skip_empty(&w);
     int cc = (int)v->in.channel_count; double frac = v->fraction;
-    for (int k = 0; k < frames; k++) {
-        Walk next = w; walk_step(&next);
-        for (int c = 0; c < cc; c++) { float s0 = sample_at(&w, c), s1 = sample_at(&next, c); out[c][k] = (float)(s0 + (s1 - s0) * frac); }
-        frac += step;
-        while (frac >= 1.0) { frac -= 1.0; walk_step(&w); }
+    if (cc > 6) cc = 6;
+    if (linear) {
+        for (int k = 0; k < frames; k++) {
+            Walk next = w; walk_step(&next);
+            for (int c = 0; c < cc; c++) { float s0 = sample_at(&w, c), s1 = sample_at(&next, c); out[c][k] = (float)(s0 + (s1 - s0) * frac); }
+            frac += step;
+            while (frac >= 1.0) { frac -= 1.0; walk_step(&w); }
+        }
+        v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
+        return;
     }
+    const int q = v->in.src_quality;   // 0 Medium, 1 High, 2 Low (Eglantine audio_core/common/common.h SrcQuality)
+    const int taps = q == 1 ? 8 : q == 2 ? 2 : 4, back = q == 1 ? 3 : q == 2 ? 0 : 1;
+    // Voice flag 2 (VoicePitchAndSrcSkipped, Eglantine command_buffer.cpp and decode.cpp): no filter, the samples as read.
+    const int skip = (v->in.flags & 2) != 0;
+    const float *lut = skip || q == 2 ? NULL : q == 1 ? src_lut8[step <= 1.0 ? 2 : step < 1.3 ? 1 : 0]
+                                                      : src_lut4[step <= 1.0 ? 2 : step < 1.3 ? 1 : 0];
+    uint64_t adv = 0;   // whole input samples the frame moves on
+    double f = frac;
+    for (int k = 0; k < frames; k++) for (f += step; f >= 1.0; f -= 1.0) adv++;
+    const uint64_t n = (uint64_t)back + adv + (uint64_t)(taps - back);
+    static _Thread_local float *in;
+    static _Thread_local uint64_t cap;
+    if (n * 6 > cap) {
+        float *p = realloc(in, sizeof *in * n * 6);
+        if (!p) rt_fatal("audio: out of memory for the resampler input");
+        in = p, cap = n * 6;
+    }
+    for (int c = 0; c < cc; c++)
+        for (int j = 0; j < back; j++) in[c * n + j] = v->src_hist[c][3 - back + j];
+    Walk rd = w;
+    for (uint64_t j = back; j < n; j++) {
+        if (j == back + adv) w = rd;   // where the frame ends: w's walk and ADPCM state, as the old loop left them
+        for (int c = 0; c < cc; c++) in[c * n + j] = sample_at(&rd, c);
+        walk_step(&rd);
+    }
+    if (n == back + adv) w = rd;
+    uint64_t base = 0;
+    for (int k = 0; k < frames; k++) {
+        int phase = (int)(frac * 128.0);
+        if (phase > 127) phase = 127;
+        for (int c = 0; c < cc; c++) {
+            const float *s = in + c * n + base;
+            float o;
+            if (skip) o = s[back];
+            else if (!lut) o = s[frac >= 0.5];
+            else {
+                const float *l = lut + phase * taps;
+                o = 0;
+                for (int t = 0; t < taps; t++) o += s[t] * l[t];
+            }
+            out[c][k] = o;
+        }
+        frac += step;
+        while (frac >= 1.0) { frac -= 1.0; base++; }
+    }
+    // The 3 samples before the next frame's current one: in[j] stands for src_hist[3 - back + j] below 0, so each read
+    // is at or after the slot it replaces.
+    for (int c = 0; c < cc; c++)
+        for (int j = 0; j < 3; j++) {
+            int64_t at = (int64_t)(back + adv) - 3 + j;
+            v->src_hist[c][j] = at >= 0 ? in[c * n + (uint64_t)at] : v->src_hist[c][3 - back + at];
+        }
     v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
 }
 

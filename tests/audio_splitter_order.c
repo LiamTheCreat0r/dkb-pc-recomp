@@ -96,6 +96,7 @@ static void voice(Fixture *f,int index,int mix,float value) {
     for(int i=0;i<FRAMES;i++)f->samples[index][i]=value;
     ServerVoice *v=&f->r.voices[index];v->in.in_use=1;v->in.sample_rate=48000;
     v->in.sample_format=FMT_PCMF32;v->in.channel_count=1;v->in.pitch=v->in.volume=1;
+    v->in.flags=2;   // pitch and SRC skipped: these cases are about routing, the samples go through as read
     v->in.mix_id=mix;v->in.splitter_id=SPLITTER_UNUSED;v->in.channel_ids[0]=index;
     v->state=SV_STARTED;v->valid[0]=1;
     v->buffers[0]=(AudrenWaveBuffer){.address=(uintptr_t)f->samples[index],.size=FRAMES*sizeof(float),.end=FRAMES};
@@ -140,6 +141,23 @@ static void render(Fixture *f,float constant,int impulse) {
 static void done(Fixture *f) {
     for(int s=0;s<MAX_SPLITTERS;s++)free(f->m->split[s].ids);
     for(unsigned i=0;i<f->allocated;i++)free(f->allocations[i].base);
+}
+// The sample rate converter (voice_render, Medium quality): a constant comes through at unit gain once the taps are
+// full, and a tone at 0.4 of the source rate played 1.5 times faster (28.8 kHz, folded back to 19.2 kHz), which linear
+// interpolation passes 2.6 dB down, comes out about 12 dB down (#576: such folded tones were heard as a hiss).
+static void src_cases(void) {
+    Fixture f;
+    init(&f,1,"src-dc");voice(&f,0,0,.25f);f.r.voices[0].in.flags=0;routing(&f);
+    audio_mixer_render(&f.r,FRAMES/48000.0);
+    for(int i=4;i<FRAMES-4;i++)CHECK(fabsf(captured[2*i]-.25f)<.001f);
+    done(&f);
+    init(&f,1,"src-alias");voice(&f,0,0,0);
+    for(int i=0;i<FRAMES;i++)f.samples[0][i]=.25f*sinf(6.2831853f*.4f*(float)i);
+    f.r.voices[0].in.flags=0;f.r.voices[0].in.pitch=1.5f;routing(&f);
+    audio_mixer_render(&f.r,FRAMES/48000.0);
+    double e=0;for(int i=8;i<140;i++)e+=(double)captured[2*i]*captured[2*i];
+    CHECK(sqrt(e/132)<.25*.7071*.4);   // at least 8 dB down
+    done(&f);
 }
 static void simple_cases(void) {
     Fixture f;
@@ -201,7 +219,7 @@ static void surround_case(int out_channels) {
     guards(&f);done(&f);
 }
 int main(void) {
-    simple_cases();cycle_case(0);cycle_case(1);surround_case(6);surround_case(2);
+    simple_cases();src_cases();cycle_case(0);cycle_case(1);surround_case(6);surround_case(2);
     printf("%u checks, %u failures, %u cases (actual routing/render; no audio device)\n",checks,failures,cases);
     return failures?1:0;
 }

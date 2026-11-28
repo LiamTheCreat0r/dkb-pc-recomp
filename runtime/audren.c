@@ -81,6 +81,7 @@ static void voice_reset(ServerVoice *v) {
     v->index = 0;
     v->offset = 0;
     v->fraction = 0;
+    memset(v->src_hist, 0, sizeof v->src_hist);
     v->played = 0;
     v->consumed = 0;
     v->loops_done = 0;
@@ -167,6 +168,7 @@ static void voices_prepare(AudioRenderer *r) {
             v->offset = 0;
             v->played = 0;
             v->fraction = 0;
+            memset(v->src_hist, 0, sizeof v->src_hist);
             v->loops_done = 0;
             v->state = SV_STOPPED;
             continue;
