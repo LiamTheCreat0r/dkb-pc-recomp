@@ -1922,6 +1922,31 @@ static void shadow_blocked_update(void) {
     spend_merged = p;
 }
 
+// Copies guest [a, b) into the shadow, page by page, leaving out the pages that already match. Most pages the write
+// watch reports are the GPU's own bytes coming back: vk_gpu_written copies a fence's writes from the shadow into guest
+// memory, which sets the pages' write-watch bits, so the next sync would copy the same bytes in again (on the Hilltop
+// Layer all but 1.6 MiB of the 78 MiB a frame copied in, #570). Comparing first keeps a write by any thread, whenever it
+// came, since a page that differs is copied; the shadow is host-cached where the device has it (shadow_pool), so the
+// compare reads it at memory speed. DKB_SHADOW_CMP=0 copies every page as before.
+static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
+    static int cmp = -1;
+    if (cmp < 0) cmp = rt_knob("SHADOW_CMP", "1");
+    uint8_t *d = r->smap + (a - r->import_lo);
+    if (!RT_KNOB_ON(cmp)) {
+        memcpy(d, (const void *)(uintptr_t)a, b - a);
+        s_copied += b - a;
+        return;
+    }
+    for (uint64_t x = a; x < b;) {
+        uint64_t e = (x | 0xfff) + 1 < b ? (x | 0xfff) + 1 : b;
+        if (memcmp(d + (x - a), (const void *)(uintptr_t)x, e - x)) {
+            memcpy(d + (x - a), (const void *)(uintptr_t)x, e - x);
+            s_copied += e - x;
+        }
+        x = e;
+    }
+}
+
 // shadow_lock held: copy guest [a, b) except for bytes a submitted part's pending GPU write will replace at its fence.
 static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b) {
     int lo = 0, hi = nsblocked;
@@ -1933,16 +1958,12 @@ static void shadow_copy(PoolRec *r, uint64_t a, uint64_t b) {
     for (int i = lo; i < nsblocked && sblocked[i].lo < b; i++) {
         if (sblocked[i].lo > a) {
             uint64_t end = sblocked[i].lo < b ? sblocked[i].lo : b;
-            memcpy(r->smap + (a - r->import_lo), (const void *)(uintptr_t)a, end - a);
-            s_copied += end - a;
+            shadow_put(r, a, end);
         }
         if (sblocked[i].hi >= b) return;
         if (sblocked[i].hi > a) a = sblocked[i].hi;
     }
-    if (a < b) {
-        memcpy(r->smap + (a - r->import_lo), (const void *)(uintptr_t)a, b - a);
-        s_copied += b - a;
-    }
+    if (a < b) shadow_put(r, a, b);
 }
 
 // shadow_lock and gen_lock held: stamps the pool's written pages and copies those newer than its shadow.
