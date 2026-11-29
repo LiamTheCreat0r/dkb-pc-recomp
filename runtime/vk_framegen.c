@@ -558,15 +558,20 @@ static void display_main(void *arg) {
             plat_mutex_lock(&D.mu);   // g_pl, then D.mu: the release's order
             const int live = !D.dead && gen == D.gen;
             plat_mutex_unlock(&D.mu);
+            int pr = 1;
             if (live) {
                 if (k == tag && st->frame_no) vk_thumbs_frame(st->frame_no);
                 // AMD Anti-Lag 2: only the game's own frame of the set has a present stage, not the made ones; the set
                 // keeps the game frame's index from when it was recorded
                 if (st->game[k]) vk_antilag_present(st->antilag);
-                vk_present_image_held(st->frame[k].img, VK_IMAGE_LAYOUT_GENERAL, st->fmt, (int)st->w, (int)st->h, NULL);
-                if (!st->game[k]) __atomic_add_fetch(&g_made_shown, 1, __ATOMIC_RELAXED);
+                pr = vk_present_image_held(st->frame[k].img, VK_IMAGE_LAYOUT_GENERAL, st->fmt, (int)st->w, (int)st->h, NULL);
+                if (pr > 0 && !st->game[k]) __atomic_add_fetch(&g_made_shown, 1, __ATOMIC_RELAXED);
             }
             vk_present_unlock();
+            if (pr < 0) {
+                rt_log("fg: present stalled on frame %d/%d of set %d; dropping rest of set", k + 1, shown, si);
+                break;
+            }
             if (shown_at) {
                 const int64_t d = t - shown_at;
                 hist[d < 7000000 ? 0 : d < 9000000 ? 1 : d < 12000000 ? 2 : d < 17000000 ? 3 : d < 25000000 ? 4 : 5]++;
@@ -679,12 +684,15 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
         while (S.sets[S.next_set].busy && !D.dead) plat_cond_wait_ms(&D.cv, &D.mu, 100);
         const uint64_t waited = kern_now_ns() - wait0;
         const int dead = D.dead;
+        const int queued = D.count;
         st = &S.sets[S.next_set];
         st->busy = !dead;
         S.next_set = (S.next_set + 1) % SETS;
         plat_mutex_unlock(&D.mu);
         if (dead) return 0;
-        if (waited > 1000000000ull) say(SAY_SLOW, "fg: a set waited over 1 s for the display thread", 0);
+        if (waited > 1000000000ull)
+            rt_log("fg: set %d waited %.0f ms for the display thread (queued=%d)", (int)(st - S.sets),
+                   (double)waited / 1e6, queued);
 
         // the set: its frames' places between the last game frame and this one in t (1: this game frame)
         st->timed = mode == 1;
@@ -714,14 +722,22 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     }
 
     // the previous job's command buffer is done long ago; the wait is for the fence's sake
-    if (vkWaitForFences(c->device, 1, &S.fence, VK_TRUE, 5000000000ull) != VK_SUCCESS) {
+    const uint64_t fwait0 = kern_now_ns();
+    VkResult fwr = vkWaitForFences(c->device, 1, &S.fence, VK_TRUE, 5000000000ull);
+    const uint64_t fwaited = kern_now_ns() - fwait0;
+    if (fwr != VK_SUCCESS) {
+        rt_log("fg: S.fence wait %s (%d, waited %.0f ms)", fwr == VK_TIMEOUT ? "timed out" : "failed", (int)fwr,
+               (double)fwaited / 1e6);
         if (st) {
             plat_mutex_lock(&D.mu);
             st->busy = 0;
+            plat_cond_broadcast(&D.cv);
             plat_mutex_unlock(&D.mu);
         }
         return fail(c, "fence wait timed out");
     }
+    if (fwaited > 1000000000ull)
+        rt_log("fg: S.fence wait took %.0f ms", (double)fwaited / 1e6);
     VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vkResetCommandBuffer(S.cb, 0);
