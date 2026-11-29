@@ -21,7 +21,7 @@ from . import fsr4
 from . import layout as layouts
 from . import state as statefile
 from . import update
-from .events import Reporter
+from .events import Reporter, ensure_utf8_stdio
 from .runner import Context, run_steps
 
 EXIT = {'ok': 0, 'failed': 1, 'cancelled': 3}
@@ -70,6 +70,7 @@ def source_inputs(source):
 
 
 def main(argv=None):
+    ensure_utf8_stdio()
     ap = Parser(prog='python -m installer', description=__doc__.splitlines()[0])
     ap.add_argument('--base', type=Path, help='base game, XCI or NSP')
     ap.add_argument('--update', type=Path, help='the update NSP: 1.1.1, 1.2.1 or 1.4.3')

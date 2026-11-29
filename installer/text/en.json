@@ -314,7 +314,7 @@
  "phase.dkb_shaders.dkb_run": "Translating the shader stages found in the game files",
  "phase.dkb_verify.dkb_run": "Running the installed program's self-checks",
  "phase.dkb_wide.dkb_run": "Preparing centered and edge HUD layouts for each ultrawide resolution",
- "phase.dkb_prompts.dkb_run": "Generating PlayStation and Xbox button prompts from the game’s font",
+ "phase.dkb_prompts.dkb_run": "Generating PlayStation and Xbox button prompts from the game's font",
  "step.dkb_fsr4": "AMD FSR 4 (optional download from AMD)",
  "phase.dkb_fsr4.dkb_fetch": "Downloading AMD FSR 4 from AMD's FidelityFX SDK repository",
  "warn.dkb_fsr4_failed": "AMD FSR 4 could not be downloaded ({file}: {detail}); setup will continue and the game uses FSR 3.1. Rerun setup to try again.",

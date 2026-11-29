@@ -41,8 +41,20 @@ def render(catalog, id, params=None):
         return f'{text} {params}'
 
 
+def ensure_utf8_stdio():
+    """Switch stdout and stderr to UTF-8 so piped frontends on Windows never receive ANSI codepage bytes."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
+
+
 class Reporter:
     def __init__(self, out=None, log_path=None):
+        if out is None:
+            ensure_utf8_stdio()
         self.out = out or sys.stdout
         self.t0 = time.monotonic()
         self.catalog = load_catalog()
@@ -63,12 +75,36 @@ class Reporter:
             with self.lock:
                 self.log_file.write(f'[{self.elapsed():8.1f}] {text}\n')
 
+    def _write_out(self, text):
+        err = None
+        with self.lock:
+            if self.out is None:
+                return
+            try:
+                self.out.write(text + '\n')
+                self.out.flush()
+            except OSError as e:
+                # A closed stdout pipe (BrokenPipeError on POSIX, EINVAL on Windows pipes) must not abort setup
+                # or cause Py_FinalizeEx to exit with code 120 when flushing sys.stdout at shutdown.
+                err = e
+                dead = self.out
+                self.out = None
+                if dead is sys.stdout:
+                    try:
+                        devnull = os.open(os.devnull, os.O_WRONLY)
+                        try:
+                            os.dup2(devnull, dead.fileno())
+                        finally:
+                            os.close(devnull)
+                    except (OSError, ValueError):
+                        pass
+        if err is not None:
+            self.log(f'stdout write failed: {err}')
+
     def emit(self, type, **fields):
         event = {'type': type, 't': round(self.elapsed(), 2), **fields}
-        with self.lock:
-            self.out.write(json.dumps(event, ensure_ascii=False) + '\n')
-            self.out.flush()
         self.log(self.describe(event))
+        self._write_out(json.dumps(event, ensure_ascii=False))
         return event
 
     def describe(self, e):
@@ -137,12 +173,10 @@ class LauncherReporter(Reporter):
 
     def emit(self, type, **fields):
         event = {'type': type, 't': round(self.elapsed(), 2), **fields}
+        self.log(self.describe(event))
         line = self.launcher_line(event)
         if line:
-            with self.lock:
-                self.out.write(line + '\n')
-                self.out.flush()
-        self.log(self.describe(event))
+            self._write_out(line)
         return event
 
     def launcher_line(self, e):
