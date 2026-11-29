@@ -2730,7 +2730,7 @@ uint32_t vk_mem_wb_tag(uint32_t tag) {
     return old;
 }
 static uint32_t mepoch;                // replay: its write-watch snapshot epoch (vk_texture_epoch)
-typedef struct { PoolRec *r; uint64_t off, size; uint32_t tag; } MRange;   // tag: a write-back's (vk_mem_wb_tag)
+typedef struct { PoolRec *r; uint64_t off, size; uint32_t tag; uint8_t pre_scanned; } MRange;   // tag: a write-back's (vk_mem_wb_tag)
 static MRange *pend, *wbl;             // replay: copies for the next prologue; GPU writes into mirrors this submission
 static int npend, cpend, nwbl, cwbl;
 static _Thread_local VkBufferCopy *mregions;   // vkCmdCopyBuffer regions: the replay thread's and the write-back thread's
@@ -3010,14 +3010,15 @@ static void wb_locals_take(void) {   // replay thread, no slice being recorded
     }
 }
 
-// range_add for a write-back list: the range carries this thread's tag, and only a range of the same tag grows.
+// range_add for a write-back list: the range carries this thread's tag, and only an unscanned range of the same tag grows.
 static void wb_range_add(MRange **a, int *n, int *cap, PoolRec *r, uint64_t off, uint64_t size) {
-    if (*n && (*a)[*n - 1].r == r && (*a)[*n - 1].off + (*a)[*n - 1].size == off && (*a)[*n - 1].tag == wb_tag) {
+    if (*n && (*a)[*n - 1].r == r && (*a)[*n - 1].off + (*a)[*n - 1].size == off && (*a)[*n - 1].tag == wb_tag &&
+        !(*a)[*n - 1].pre_scanned) {
         (*a)[*n - 1].size += size;
         return;
     }
     if (*n == *cap) grow((void **)a, cap, sizeof **a);
-    (*a)[(*n)++] = (MRange){r, off, size, wb_tag};
+    (*a)[(*n)++] = (MRange){r, off, size, wb_tag, 0};
 }
 
 static void range_add(MRange **a, int *n, int *cap, PoolRec *r, uint64_t off, uint64_t size) {
@@ -4571,11 +4572,11 @@ static void staged_split_own(void) {
             StRange *l = j->no ? &j->o[j->no - 1] : NULL;
             if (__atomic_load_n(&cr[x >> 12], __ATOMIC_RELAXED)) {
                 if (nfb && fb[nfb - 1].r == r && fb[nfb - 1].off + fb[nfb - 1].size == x &&
-                    fb[nfb - 1].tag == stw[i].tag)
+                    fb[nfb - 1].tag == stw[i].tag && fb[nfb - 1].pre_scanned == stw[i].pre_scanned)
                     fb[nfb - 1].size += e - x;
                 else {
                     if (nfb == cfb) grow((void **)&fb, &cfb, sizeof *fb);
-                    fb[nfb++] = (MRange){r, x, e - x, stw[i].tag};
+                    fb[nfb++] = (MRange){r, x, e - x, stw[i].tag, stw[i].pre_scanned};
                 }
             } else if (l && l->r == r && l->off <= x && l->off + l->size >= x) {
                 if (e > l->off + l->size) l->size = e - l->off;
@@ -4594,7 +4595,7 @@ static void staged_split_own(void) {
     uint64_t fbb = 0;
     for (int i = 0; i < nfb; i++) {
         if (nstw && stw[nstw - 1].r == fb[i].r && stw[nstw - 1].off + stw[nstw - 1].size == fb[i].off &&
-            stw[nstw - 1].tag == fb[i].tag)
+            stw[nstw - 1].tag == fb[i].tag && stw[nstw - 1].pre_scanned == fb[i].pre_scanned)
             stw[nstw - 1].size += fb[i].size;
         else {
             if (nstw == cstw) grow((void **)&stw, &cstw, sizeof *stw);
@@ -6977,7 +6978,7 @@ static void pre_seg_push(PreSeg **arr, int *n, int *cap, PreSeg s) {
     if (!s.size) return;
     if (*n && (*arr)[*n - 1].r == s.r && (*arr)[*n - 1].pb == s.pb &&
         (*arr)[*n - 1].off + (*arr)[*n - 1].size == s.off &&
-        (*arr)[*n - 1].poff + (*arr)[*n - 1].size == s.poff) {
+        (!s.pb || (*arr)[*n - 1].poff + (*arr)[*n - 1].size == s.poff)) {
         (*arr)[*n - 1].size += s.size;
         return;
     }
@@ -7225,47 +7226,48 @@ static void pre_scan_staged_range(PoolRec *r, uint64_t off, uint64_t size, MRang
     }
 }
 
-// Turns the part of the map's segments inside [lo, hi) of r into raw-only segments (pb NULL), splitting at the edges: a
-// later part's snapshot already holds the bytes of an earlier part's write, so only a raw copy writes them back.
-static void pre_map_rawify(PreMap *m, const PoolRec *r, uint64_t lo, uint64_t hi) {
+// Turns the parts of m's segments overlapping in[0..nin) into raw-only segments (pb NULL) in one linear merge: a later
+// part's snapshot already holds the bytes of an earlier part's write, so only a raw copy writes them back.
+static void pre_map_rawify_batch(PreMap *m, const MRange *in, int nin) {
+    static MRange *mr;
+    static int cmr;
     static PreSeg *out;
     static int cout;
-    int k = pre_find_first_seg(m->seg, m->n, r, lo);
-    if (k >= m->n || m->seg[k].r != r || m->seg[k].off >= hi) return;
-    int nout = 0;
-    for (int i = 0; i < k; i++) pre_seg_push(&out, &nout, &cout, m->seg[i]);
-    int i = k;
-    for (; i < m->n && m->seg[i].r == r && m->seg[i].off < hi; i++) {
-        PreSeg s = m->seg[i];
-        uint64_t send = s.off + s.size, x = s.off > lo ? s.off : lo, y = send < hi ? send : hi;
-        if (s.off < x) pre_seg_push(&out, &nout, &cout, (PreSeg){s.r, s.off, x - s.off, s.pb, s.poff});
-        pre_seg_push(&out, &nout, &cout, (PreSeg){s.r, x, y - x, NULL, 0});
-        if (y < send) pre_seg_push(&out, &nout, &cout, (PreSeg){s.r, y, send - y, s.pb, s.poff + (y - s.off)});
+    if (!m->n || !nin) return;
+    while (cmr < nin) grow((void **)&mr, &cmr, sizeof *mr);
+    memcpy(mr, in, (size_t)nin * sizeof *mr);
+    int nmr = nin;
+    mr_normalize(&mr, &nmr);
+    if (!nmr) return;
+    int si = 0, mi = 0, nout = 0;
+    while (si < m->n) {
+        PreSeg s = m->seg[si];
+        uint64_t send = s.off + s.size;
+        while (mi < nmr && ((uintptr_t)mr[mi].r < (uintptr_t)s.r ||
+                            (mr[mi].r == s.r && mr[mi].off + mr[mi].size <= s.off)))
+            mi++;
+        if (mi == nmr || (uintptr_t)mr[mi].r > (uintptr_t)s.r || mr[mi].off >= send || !s.pb) {
+            pre_seg_push(&out, &nout, &cout, s);
+            si++;
+            continue;
+        }
+        while (s.size && mi < nmr && mr[mi].r == s.r && mr[mi].off < send) {
+            uint64_t x = mr[mi].off > s.off ? mr[mi].off : s.off;
+            uint64_t y = mr[mi].off + mr[mi].size < send ? mr[mi].off + mr[mi].size : send;
+            if (s.off < x) pre_seg_push(&out, &nout, &cout, (PreSeg){s.r, s.off, x - s.off, s.pb, s.poff});
+            pre_seg_push(&out, &nout, &cout, (PreSeg){s.r, x, y - x, NULL, 0});
+            s.poff += y - s.off;
+            s.off = y;
+            s.size = send - y;
+            if (mr[mi].off + mr[mi].size <= send) mi++;
+        }
+        if (s.size) pre_seg_push(&out, &nout, &cout, s);
+        si++;
     }
-    for (; i < m->n; i++) pre_seg_push(&out, &nout, &cout, m->seg[i]);
     PreSeg *old = m->seg;
     int ocap = m->cap;
     m->seg = out, m->cap = cout, m->n = nout;
     out = old, cout = ocap;
-}
-
-// A staged write of an already-submitted part: stale snapshots over its range turn raw-only first (before the cpu_read
-// early returns, so a pool flipped to CPU reads loses them too), then the range joins the raw-only list.
-static void pre_scan_staged_sealed(PoolRec *r, uint64_t off, uint64_t size) {
-    uint64_t lim = r->import_hi - r->import_lo, hi = off + size;
-    if (hi > lim) hi = lim;
-    if (off < hi) pre_map_rawify(&spre_map, r, off, hi);
-    pre_scan_staged_range(r, off, size, &pre_sraw, &pre_nsraw, &pre_csraw);
-}
-
-// A write of an already-submitted part: the map's segments over its range turn raw-only, and the uncovered rest joins
-// the raw-only list.
-static void pre_raw_add(MRange **a, int *n, int *cap, PreMap *m, PoolRec *r, uint64_t off, uint64_t size) {
-    uint64_t lim = r->import_hi - r->import_lo, lo = off, hi = off + size;
-    if (hi > lim) hi = lim;
-    if (lo >= hi) return;
-    pre_map_rawify(m, r, lo, hi);
-    if (!pre_map_covers(m, r, lo, hi)) range_add(a, n, cap, r, lo, hi - lo);
 }
 
 static int pre_need_scan(void) {
@@ -7275,8 +7277,11 @@ static int pre_need_scan(void) {
 
 static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int *cwtmp, MRange **stmp, int *nstmp,
                                   int *cstmp) {
+    static MRange *wkill, *skill;
+    static int cwkill, cskill;
     *nwtmp = 0, *nstmp = 0;
     pre_nwraw = pre_nsraw = 0;
+    int nwkill = 0, nskill = 0;
     int deferred = 0;
     uint32_t seen_walk = pre_walk_writes;
     uint32_t seen_work = __atomic_load_n(&pre_worker_seq, __ATOMIC_ACQUIRE);
@@ -7285,12 +7290,23 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
     for (int i = wbl_scan; i < nwbl; i++) {
         if (wbl[i].tag > upto) { deferred = 1; w_adv = 0; continue; }
         if (w_adv) wbl_scan = i + 1;
-        if ((uint64_t)wbl[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of later snapshots
-            pre_raw_add(&pre_wraw, &pre_nwraw, &pre_cwraw, &wpre_map, wbl[i].r, wbl[i].off, wbl[i].size);
-            continue;
-        }
         uint64_t lim = wbl[i].r->import_hi - wbl[i].r->import_lo, a = wbl[i].off, b = a + wbl[i].size;
         if (b > lim) b = lim;
+        if ((uint64_t)wbl[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of later snapshots
+            if (wbl[i].pre_scanned) {
+                if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
+                    range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, wbl[i].r, a, b - a);
+                continue;
+            }
+            wbl[i].pre_scanned = 1;
+            if (a < b) {
+                range_add(&wkill, &nwkill, &cwkill, wbl[i].r, a, b - a);
+                if (!pre_map_covers(&wpre_map, wbl[i].r, a, b))
+                    range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, wbl[i].r, a, b - a);
+            }
+            continue;
+        }
+        wbl[i].pre_scanned = 1;
         if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
             range_add(wtmp, nwtmp, cwtmp, wbl[i].r, a, b - a);
     }
@@ -7299,9 +7315,15 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
         if (stw[i].tag > upto) { deferred = 1; s_adv = 0; continue; }
         if (s_adv) stw_scan = i + 1;
         if ((uint64_t)stw[i].tag < pre_sealed_next) {
-            pre_scan_staged_sealed(stw[i].r, stw[i].off, stw[i].size);
+            if (stw[i].pre_scanned) continue;
+            stw[i].pre_scanned = 1;
+            uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
+            if (b > lim) b = lim;
+            if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
+            pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
             continue;
         }
+        stw[i].pre_scanned = 1;
         pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, stmp, nstmp, cstmp);
     }
     mirror_unlock(locked);
@@ -7313,12 +7335,23 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
         for (int i = w->scan_a; i < w->n; i++) {
             if (w->a[i].tag > upto) { w_def = deferred = 1; a_adv = 0; continue; }
             if (a_adv) w->scan_a = i + 1;
-            if ((uint64_t)w->a[i].tag < pre_sealed_next) {
-                pre_raw_add(&pre_wraw, &pre_nwraw, &pre_cwraw, &wpre_map, w->a[i].r, w->a[i].off, w->a[i].size);
-                continue;
-            }
             uint64_t lim = w->a[i].r->import_hi - w->a[i].r->import_lo, a = w->a[i].off, b = a + w->a[i].size;
             if (b > lim) b = lim;
+            if ((uint64_t)w->a[i].tag < pre_sealed_next) {
+                if (w->a[i].pre_scanned) {
+                    if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b))
+                        range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, w->a[i].r, a, b - a);
+                    continue;
+                }
+                w->a[i].pre_scanned = 1;
+                if (a < b) {
+                    range_add(&wkill, &nwkill, &cwkill, w->a[i].r, a, b - a);
+                    if (!pre_map_covers(&wpre_map, w->a[i].r, a, b))
+                        range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, w->a[i].r, a, b - a);
+                }
+                continue;
+            }
+            w->a[i].pre_scanned = 1;
             if (a < b && !pre_map_covers(&wpre_map, w->a[i].r, a, b))
                 range_add(wtmp, nwtmp, cwtmp, w->a[i].r, a, b - a);
         }
@@ -7326,14 +7359,24 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
             if (w->s[i].tag > upto) { w_def = deferred = 1; ss_adv = 0; continue; }
             if (ss_adv) w->scan_s = i + 1;
             if ((uint64_t)w->s[i].tag < pre_sealed_next) {
-                pre_scan_staged_sealed(w->s[i].r, w->s[i].off, w->s[i].size);
+                if (w->s[i].pre_scanned) continue;
+                w->s[i].pre_scanned = 1;
+                uint64_t lim = w->s[i].r->import_hi - w->s[i].r->import_lo, a = w->s[i].off, b = a + w->s[i].size;
+                if (b > lim) b = lim;
+                if (a < b) range_add(&skill, &nskill, &cskill, w->s[i].r, a, b - a);
+                pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
                 continue;
             }
+            w->s[i].pre_scanned = 1;
             pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, stmp, nstmp, cstmp);
         }
         if (!w_def) w->has_new = 0;
         plat_mutex_unlock(&w->lock);
     }
+    // Rawify stale snapshots immediately (pure CPU metadata update) so even a pool with cr_flip_sub == msub whose
+    // prologue is skipped by vk_mem_mirror_pending_for loses stale spre_map snapshots.
+    if (nwkill) pre_map_rawify_batch(&wpre_map, wkill, nwkill);
+    if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
     pre_seen_walk_writes = seen_walk;
     pre_seen_worker_seq = seen_work;
     pre_has_deferred = deferred;
@@ -7357,35 +7400,54 @@ static void pre_prepare_part(uint32_t upto, uint64_t fence) {
 
 static void pre_reserve_end(uint64_t fence) {
     if (!mirror_diff_cur) return;
-    static MRange *wtmp, *stmp;
-    static int cwtmp, cstmp;
+    static MRange *wtmp, *stmp, *wkill, *skill;
+    static int cwtmp, cstmp, cwkill, cskill;
     VkCtx *c = vk_ctx();
     if (nwbl) {
-        int nwtmp = 0;
+        int nwtmp = 0, nwkill = 0;
         pre_nwraw = 0;
         for (int i = 0; i < nwbl; i++) {
-            if ((uint64_t)wbl[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of snapshots
-                pre_raw_add(&pre_wraw, &pre_nwraw, &pre_cwraw, &wpre_map, wbl[i].r, wbl[i].off, wbl[i].size);
-                continue;
-            }
             uint64_t lim = wbl[i].r->import_hi - wbl[i].r->import_lo, a = wbl[i].off, b = a + wbl[i].size;
             if (b > lim) b = lim;
+            if ((uint64_t)wbl[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of snapshots
+                if (wbl[i].pre_scanned) {
+                    if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
+                        range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, wbl[i].r, a, b - a);
+                    continue;
+                }
+                wbl[i].pre_scanned = 1;
+                if (a < b) {
+                    range_add(&wkill, &nwkill, &cwkill, wbl[i].r, a, b - a);
+                    if (!pre_map_covers(&wpre_map, wbl[i].r, a, b))
+                        range_add(&pre_wraw, &pre_nwraw, &pre_cwraw, wbl[i].r, a, b - a);
+                }
+                continue;
+            }
+            wbl[i].pre_scanned = 1;
             if (a < b && !pre_map_covers(&wpre_map, wbl[i].r, a, b))
                 range_add(&wtmp, &nwtmp, &cwtmp, wbl[i].r, a, b - a);
         }
+        if (nwkill) pre_map_rawify_batch(&wpre_map, wkill, nwkill);
         if (pre_nwraw) pre_cover_ranges(c, &wpre_map, pre_wraw, pre_nwraw, 0, fence, 1), pre_nwraw = 0;
         if (nwtmp) pre_cover_ranges(c, &wpre_map, wtmp, nwtmp, !mirror_ops_init(c), fence, 0);
     }
     if (nstw) {
-        int nstmp = 0;
+        int nstmp = 0, nskill = 0;
         pre_nsraw = 0;
         for (int i = 0; i < nstw; i++) {
             if ((uint64_t)stw[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of snapshots
-                pre_scan_staged_sealed(stw[i].r, stw[i].off, stw[i].size);
+                if (stw[i].pre_scanned) continue;
+                stw[i].pre_scanned = 1;
+                uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
+                if (b > lim) b = lim;
+                if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
+                pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
                 continue;
             }
+            stw[i].pre_scanned = 1;
             pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &stmp, &nstmp, &cstmp);
         }
+        if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
         if (pre_nsraw) pre_cover_ranges(c, &spre_map, pre_sraw, pre_nsraw, 1, fence, 1), pre_nsraw = 0;
         if (nstmp) pre_cover_ranges(c, &spre_map, stmp, nstmp, 1, fence, 0);
     }
