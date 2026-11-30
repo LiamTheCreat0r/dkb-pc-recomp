@@ -2735,7 +2735,7 @@ static uint32_t mepoch;                // replay: its write-watch snapshot epoch
 // means the range was made raw-only and every page of it is in the raw-only list, so doing that again would change
 // nothing unless a new snapshot appeared over it, and the pre-snapshot pass takes none over a covered range. For an entry
 // of a part still recording it means its own snapshot is in place and valid. A staged entry gets it only when
-// pre_staged_settled says the scan saw every page. The entry must not grow afterwards (range_add and wb_range_add
+// pre_scan_staged_range returns 1 (it saw every page). The entry must not grow afterwards (range_add and wb_range_add
 // refuse): bytes added later would be skipped.
 typedef struct { PoolRec *r; uint64_t off, size; uint32_t tag; uint8_t pre_scanned; } MRange;
 static MRange *pend, *wbl;             // replay: copies for the next prologue; GPU writes into mirrors this submission
@@ -6759,7 +6759,7 @@ void vk_mem_gpu_wrote_many(void *pool, VkBuffer buffer, const uint64_t (*runs)[2
         if (r->sfeed) {
             while (w->cs < w->ns + (int)n) grow((void **)&w->s, &w->cs, sizeof *w->s);
             for (uint32_t i = 0; i < n; i++)
-                if (runs[i][1] > runs[i][0]) range_add(&w->s, &w->ns, &w->cs, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
+                if (runs[i][1] > runs[i][0]) wb_range_add(&w->s, &w->ns, &w->cs, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
             plat_mutex_unlock(&w->lock);
             return;
         }
@@ -6773,7 +6773,7 @@ void vk_mem_gpu_wrote_many(void *pool, VkBuffer buffer, const uint64_t (*runs)[2
     if (r->sfeed) {
         while (cstw < nstw + (int)n) grow((void **)&stw, &cstw, sizeof *stw);
         for (uint32_t i = 0; i < n; i++)
-            if (runs[i][1] > runs[i][0]) range_add(&stw, &nstw, &cstw, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
+            if (runs[i][1] > runs[i][0]) wb_range_add(&stw, &nstw, &cstw, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
     } else {
         while (cwbl < nwbl + (int)n) grow((void **)&wbl, &cwbl, sizeof *wbl);
         for (uint32_t i = 0; i < n; i++)
@@ -7212,40 +7212,34 @@ static void pre_record_copies(VkCommandBuffer cb, int need_pre_barrier, uint64_t
                  VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT);
 }
 
-static void pre_scan_staged_range(PoolRec *r, uint64_t off, uint64_t size, MRange **stmp, int *nstmp, int *cstmp) {
+// Returns 1 when the scan looked at every page of the range (each one snapshotted or already covered; always so without
+// staged_fault), 0 when it skipped one: the pool has no cpu_read bitmap, flipped a page this submission, or the page is
+// not cpu_read yet. A skipped page may flip later and get a snapshot holding an earlier part's bytes, so the caller sets
+// pre_scanned only on 1. The verdict comes from the same loads that decided each page: reloading afterwards would race
+// with own_settle_failed flipping a page in between.
+static int pre_scan_staged_range(PoolRec *r, uint64_t off, uint64_t size, MRange **stmp, int *nstmp, int *cstmp) {
     uint64_t lim = r->import_hi - r->import_lo, a = off, b = a + size;
     if (b > lim) b = lim;
-    if (a >= b) return;
+    if (a >= b) return 1;
     if (!staged_fault) {
         if (!pre_map_covers(&spre_map, r, a, b)) range_add(stmp, nstmp, cstmp, r, a, b - a);
-        return;
+        return 1;
     }
     uint8_t *cr = __atomic_load_n(&r->cpu_read, __ATOMIC_ACQUIRE);
-    if (!cr) return;
+    if (!cr) return 0;
     // If staged_fetch flipped any page of r to cpu_read during this submission, skip new snapshots on r for the
     // remainder of this submission so pages written by an earlier part fall back to a full raw copy-back.
-    if (__atomic_load_n(&r->cr_flip_sub, __ATOMIC_ACQUIRE) == msub) return;
+    if (__atomic_load_n(&r->cr_flip_sub, __ATOMIC_ACQUIRE) == msub) return 0;
+    int seen = 1;
     for (uint64_t x = a; x < b;) {
         uint64_t e = (x & ~0xfffull) + 0x1000;
         if (e > b) e = b;
-        if (__atomic_load_n(&cr[x >> 12], __ATOMIC_RELAXED) && !pre_map_covers(&spre_map, r, x, e))
+        if (!__atomic_load_n(&cr[x >> 12], __ATOMIC_RELAXED)) seen = 0;
+        else if (!pre_map_covers(&spre_map, r, x, e))
             range_add(stmp, nstmp, cstmp, r, x, e - x);
         x = e;
     }
-}
-
-// Whether pre_scan_staged_range looks at every page of the range: without staged_fault it always does; with it, only
-// once the pool has settled (all pages cpu_read, no flip this submission). Until then a skipped page may flip later and
-// get a snapshot holding an earlier part's bytes, so a sealed entry stays unscanned and is made raw again.
-static int pre_staged_settled(PoolRec *r, uint64_t off, uint64_t size) {
-    if (!staged_fault) return 1;
-    uint8_t *cr = __atomic_load_n(&r->cpu_read, __ATOMIC_ACQUIRE);
-    if (!cr || __atomic_load_n(&r->cr_flip_sub, __ATOMIC_ACQUIRE) == msub) return 0;
-    uint64_t b = off + size, lim = r->import_hi - r->import_lo;
-    if (b > lim) b = lim;
-    for (uint64_t x = off & ~0xfffull; x < b; x += 0x1000)
-        if (!__atomic_load_n(&cr[x >> 12], __ATOMIC_RELAXED)) return 0;
-    return 1;
+    return seen;
 }
 
 // Turns the parts of m's segments overlapping in[0..nin) into raw-only segments (pb NULL) in one linear merge: a later
@@ -7341,12 +7335,10 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
             uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
             if (b > lim) b = lim;
             if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
-            pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
-            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
+            if (pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw)) stw[i].pre_scanned = 1;
             continue;
         }
-        pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, stmp, nstmp, cstmp);
-        if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
+        if (pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, stmp, nstmp, cstmp)) stw[i].pre_scanned = 1;
     }
     mirror_unlock(locked);
     // wb_locals is append-only (head inserted with release order): walk without mirror_lock so slice workers in
@@ -7385,12 +7377,10 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
                 uint64_t lim = w->s[i].r->import_hi - w->s[i].r->import_lo, a = w->s[i].off, b = a + w->s[i].size;
                 if (b > lim) b = lim;
                 if (a < b) range_add(&skill, &nskill, &cskill, w->s[i].r, a, b - a);
-                pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
-                if (pre_staged_settled(w->s[i].r, w->s[i].off, w->s[i].size)) w->s[i].pre_scanned = 1;
+                if (pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, &pre_sraw, &pre_nsraw, &pre_csraw)) w->s[i].pre_scanned = 1;
                 continue;
             }
-            pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, stmp, nstmp, cstmp);
-            if (pre_staged_settled(w->s[i].r, w->s[i].off, w->s[i].size)) w->s[i].pre_scanned = 1;
+            if (pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, stmp, nstmp, cstmp)) w->s[i].pre_scanned = 1;
         }
         if (!w_def) w->has_new = 0;
         plat_mutex_unlock(&w->lock);
@@ -7463,12 +7453,10 @@ static void pre_reserve_end(uint64_t fence) {
                 uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
                 if (b > lim) b = lim;
                 if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
-                pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
-            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
+                if (pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw)) stw[i].pre_scanned = 1;
                 continue;
             }
-            pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &stmp, &nstmp, &cstmp);
-            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
+            if (pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &stmp, &nstmp, &cstmp)) stw[i].pre_scanned = 1;
         }
         if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
         if (pre_nsraw) pre_cover_ranges(c, &spre_map, pre_sraw, pre_nsraw, 1, fence, 1), pre_nsraw = 0;

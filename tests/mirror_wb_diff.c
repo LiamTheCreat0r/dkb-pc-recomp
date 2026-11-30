@@ -1066,6 +1066,23 @@ static void test_gh582_scanned_staged_entries(void) {
     pre_reserve_end(41);
     CHECK(pre_raw_only(&spre_map, &fpool, 0x0000, 0x1000));
     CHECK(stw[0].pre_scanned == 1);
+
+    // 3. A recording entry is scanned and keeps its own snapshot; a write next to it from a later part (tag 0 here, then
+    //    the part is sealed) gets an entry of its own and its bytes are written back raw, not hidden by a snapshot.
+    reset_pre_state();
+    pre_sealed_next = 0;
+    wb_tag = 0;
+    wb_range_add(&stw, &nstw, &cstw, &pool, 0x0000, 0x1000);
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 42);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 1);
+    CHECK(pre_map_covers(&spre_map, &pool, 0x0000, 0x1000) && !pre_raw_only(&spre_map, &pool, 0x0000, 0x1000));
+    wb_range_add(&stw, &nstw, &cstw, &pool, 0x1000, 0x1000);
+    CHECK(nstw == 2 && stw[0].size == 0x1000);
+    pre_sealed_next = 1;
+    pre_reserve_end(42);
+    CHECK(pre_raw_only(&spre_map, &pool, 0x1000, 0x2000));
+    CHECK(!pre_raw_only(&spre_map, &pool, 0x0000, 0x1000));
 }
 
 int main(void) {
