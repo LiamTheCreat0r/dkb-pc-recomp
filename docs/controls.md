@@ -267,6 +267,8 @@ gyro at zero, and the game's request for it (SDL renews it every 3 s) does not w
 gyro to something, for example Gyro Behavior "As Mouse" with an activation button the game does not use (a back
 button): the activation only decides when Steam itself moves the mouse, the game gets the gyro all the time, and a
 button the game needs would make Steam's mouse turn the camera on top of the game's own motion.
+Under Steam the Steam Controller's gyro arrives already corrected, so it keeps a bias of its own (`gyro_bias_pad`
+ends in "(under Steam)", or "(Steam Input)" for the virtual pad's own sensors).
 
 This follows TotK Recomp's Steam Input motion support (patch by St5sz2Jk, upstream issue #1282); here it is issue #551.
 
