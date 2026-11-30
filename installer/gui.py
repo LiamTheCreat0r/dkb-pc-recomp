@@ -1632,7 +1632,10 @@ def play_now(dest, layout=None):
     """--play: warm missing shader pipelines if needed (--warm-shaders-if-needed, progress on stdout), then start the game in dest and wait for it (#402);
     1 when dest holds no finished install, as the Play button would stay disabled."""
     if sys.stderr is None:   # pythonw.exe started with no handles
-        sys.stdout = sys.stderr = open(os.devnull, 'w')
+        sys.stdout = sys.stderr = open(os.devnull, 'w', encoding='utf-8')
+    else:
+        from .events import ensure_utf8_stdio
+        ensure_utf8_stdio()
     if install_state(dest) != 'ready':
         print(f'--play: no finished install in {dest or "(no folder given or remembered)"}', file=sys.stderr)
         return 1

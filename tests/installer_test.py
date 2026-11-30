@@ -5,7 +5,9 @@ Run: python tests/installer_test.py
 """
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -320,6 +322,11 @@ class EventsTest(unittest.TestCase):
             used |= {f'phase.{s}.{p}' for s, p in re.findall(r"progress\('(\w+)', '(\w+)'[,)]", path.read_text(encoding='utf-8'))}
         self.assertEqual(sorted(i for i in used if i not in catalog), [])
 
+    def test_english_catalog_is_ascii(self):
+        catalog = json.loads((ROOT / 'installer' / 'text' / 'en.json').read_text(encoding='utf-8'))
+        non_ascii = [k for k, v in catalog.items() if not v.isascii()]
+        self.assertEqual(non_ascii, [])
+
 
 class LauncherReporterTest(unittest.TestCase):
     """--prepare: the `progress <0..1> <text>` lines RecompLauncher's prepare step reads."""
@@ -364,6 +371,45 @@ class LauncherReporterTest(unittest.TestCase):
         rep.emit('start', release='0.3.0', mode='install')
         rep.emit('space', dest='/games', need=1, free=2)
         self.assertEqual(self.lines(rep), [])
+
+    def test_piped_stdout_reconfigured_to_utf8(self):
+        env = dict(os.environ, PYTHONIOENCODING='cp1252', PYTHONUTF8='0')
+        script = (
+            'from installer.events import LauncherReporter; '
+            'rep = LauncherReporter(); '
+            'rep.emit("plan", run=["check"]); '
+            'rep.error("check.disk_space", {"path": "C:/J\\u00f3zef/game\\u2019s", "need_gb": 40, "free_gb": 3}, step="check")'
+        )
+        proc = subprocess.run([sys.executable, '-c', script], cwd=ROOT, env=env, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = proc.stdout.decode('utf-8')
+        self.assertIn('C:/J\u00f3zef/game\u2019s', text)
+
+    def test_closed_stdout_pipe_logs_and_exits_cleanly(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'install.log'
+            script = (
+                'import time; '
+                'from installer.events import LauncherReporter; '
+                f'rep = LauncherReporter(log_path={str(log)!r}); '
+                'rep.emit("plan", run=["dkb_prompts"]); '
+                'rep.step("dkb_prompts", "started"); '
+                'time.sleep(0.2); '
+                'rep.progress("dkb_prompts", "dkb_run", force=True); '
+                'rep.progress("dkb_prompts", "dkb_run", force=True); '
+                'rep.emit("end", result="ok", seconds=0.2); '
+                'rep.close()'
+            )
+            with subprocess.Popen([sys.executable, '-c', script], cwd=ROOT,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                proc.stdout.readline()
+                proc.stdout.close()
+                err = proc.stderr.read()
+                rc = proc.wait(timeout=10)
+            self.assertEqual(rc, 0, err)
+            log_text = log.read_text(encoding='utf-8')
+            self.assertIn('stdout write failed:', log_text)
+            self.assertIn('"result": "ok"', log_text)
 
 
 class SourceTest(unittest.TestCase):
