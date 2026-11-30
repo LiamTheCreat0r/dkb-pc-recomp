@@ -1169,6 +1169,12 @@ static void rows_controller(void) {
     opt_slider("DKB_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("DKB_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f");
     opt_toggle("DKB_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
+#ifdef _WIN32
+    {   // input.c loads renhdrum.dll once at startup (input_init), so the change applies at the next start
+        static const UiTextId names[] = {UI_MENU_AUTO, UI_MENU_OFF};
+        opt_choice("DKB_RENHDRUM", UI_MENU_RENHDRUM, names, 2, UI_MENU_RENHDRUM_DESC);
+    }
+#endif
     opt_toggle("DKB_SWITCH2", UI_MENU_SWITCH2, UI_MENU_SWITCH2_DESC);   // switch2.c, at the next start
     opt_slider("DKB_STICK_DEADZONE", UI_MENU_STICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%");
     opt_toggle("DKB_PAD_SHORTCUTS", UI_MENU_PAD_SHORTCUTS, UI_MENU_PAD_SHORTCUTS_DESC);

@@ -228,6 +228,16 @@ Without the above, Windows does not present the Switch 2 Pro Controller as a gam
 
 Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as tested) give buttons and rumble but no motion: their virtual DualShock 4 reports a gyro and an accelerometer that never change, so motion aiming and Ultrahand rotation do nothing. Run one bridge at a time; Steam Input can also claim the controller, so close Steam if the bridge does not find it.
 
+## Detailed haptics (RenHDrum, Windows)
+
+On Windows the setup downloads [RenHDrum](https://github.com/trzz1214/RenHDrum)'s `renhdrum.dll` (v0.5.0, pinned by
+SHA-256, MIT OR Apache-2.0, with its license files) next to `dkb.exe`. With it the game's HD vibration plays on a
+DualSense (USB or Bluetooth), a Switch Pro Controller and an Xbox pad instead of the two-motor rumble. It is off by
+default, since it also drives third-party Switch Pro pads, some of which drop with HD packets: `renhdrum = auto`
+(F1 > Controls > Detailed haptics, `DKB_RENHDRUM`) uses it, `off` (the default) never loads it; either change applies at
+the next start. A failed download is only a warning in the setup, and the game then keeps the normal rumble. Details and the
+log lines are in [dkb-testing.md](dkb-testing.md#detailed-haptics-with-renhdrum-optional-windows).
+
 ## Gyro drift and calibration
 
 The six-axis fusion (`runtime/motion_fusion.c`) corrects pitch and roll toward gravity, but yaw has no reference, so a

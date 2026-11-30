@@ -25,6 +25,7 @@ from . import state as statefile
 from . import ini
 from . import dlss
 from . import fsr4
+from . import renhdrum
 from .events import LauncherReporter, Reporter
 from .runner import Context, InstallError, Step, run_steps
 
@@ -1133,6 +1134,44 @@ class Dlss(Step):
         return {'files': True, 'tag': dlss.TAG}
 
 
+class Renhdrum(Step):
+    """RenHDrum's renhdrum.dll and its license files next to dkb.exe (installer/renhdrum.py), on Windows. The library
+    is MIT OR Apache-2.0, so nothing is asked; the game loads it only while renhdrum = auto (F1 > Controls). A failed
+    download warns and setup goes on without it; the next setup tries again."""
+    id = 'dkb_renhdrum'
+
+    def key(self, ctx):
+        return digest('renhdrum', renhdrum.TAG)
+
+    def current(self, ctx, record):
+        if not fsr4_platform():
+            return True
+        try:   # sizes only here; verify hashes them
+            return record.get('files') is True and all(
+                (ctx.dest / name).stat().st_size == size for _, name, size, _ in renhdrum.FILES)
+        except OSError:
+            return False
+
+    def verify(self, ctx, record):
+        return not fsr4_platform() or renhdrum.installed(ctx.dest)
+
+    def run(self, ctx):
+        if not fsr4_platform():
+            ctx.reporter.log('renhdrum: renhdrum.dll is for Windows only; nothing fetched')
+            return {'files': False}
+        for _, name, _, _ in renhdrum.FILES:
+            ensure_plain(ctx.dest / name)
+            ensure_plain(ctx.dest / (name + '.part'))
+        total = renhdrum.total_bytes()
+        ctx.reporter.progress(self.id, 'dkb_fetch', 0, total, 'bytes', force=True)
+        try:
+            renhdrum.fetch(ctx.dest, lambda done: ctx.reporter.progress(self.id, 'dkb_fetch', done, total, 'bytes'))
+        except renhdrum.FetchError as error:
+            ctx.reporter.warning('warn.dkb_renhdrum_failed', file=error.args[0], detail=error.args[1])
+            return {'files': False}   # not current: the next setup tries again
+        return {'files': True, 'tag': renhdrum.TAG}
+
+
 class Prepare(Step):
     id = 'dkb_verify'
 
@@ -1174,7 +1213,7 @@ class Cleanup(Step):
 
 
 def all_steps():
-    return [Check(), Data(), Translator(), Lift(), Compile(), Shaders(), WideLayouts(), PadPrompts(), Fsr4(), Dlss(), Prepare(),
+    return [Check(), Data(), Translator(), Lift(), Compile(), Shaders(), WideLayouts(), PadPrompts(), Fsr4(), Dlss(), Renhdrum(), Prepare(),
             Cleanup()]
 
 
