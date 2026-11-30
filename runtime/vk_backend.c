@@ -742,8 +742,10 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
     }
 }
 // After a fence wait: the value is done, so its replay is too; a later submission the replay records meanwhile marks
-// its targets with a later fence, which write_back_small leaves alone. No replay or present drain: write_back_small
-// only reads GPU targets under tex_lock / vk_queue_lock, so present backpressure must not stall nvnSyncWait.
+// its targets with a later fence, which write_back_small leaves alone. No replay and no present drain:
+// write_back_small writes guest memory and submits upload batches under lock() (vk_texture.c) and vk_queue_lock, but
+// only for small render targets, never the present source, and their fence has passed, so present backpressure must
+// not stall nvnSyncWait.
 static void vk_be_cpu_synced(uint64_t fence) {
     if (!vk_texture_small_dirty()) return;
     NVN_BLOCKING();

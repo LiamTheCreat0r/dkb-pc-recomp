@@ -136,7 +136,7 @@ static struct {
 // without it. The display thread reads a set only between its queueing and its busy flag going down, and takes neither
 // this lock nor S.
 static PlatMutex fgl = PLAT_MUTEX_INIT;
-enum { SAY_HDR = 1, SAY_MODE = 2, SAY_GAME = 4, SAY_FMT = 8, SAY_BLIT = 16, SAY_SLOW = 32, SAY_NOFI = 64 };
+enum { SAY_HDR = 1, SAY_MODE = 2, SAY_GAME = 4, SAY_FMT = 8, SAY_BLIT = 16, SAY_NOFI = 64 };
 
 // The display thread's queue: the sets made and not yet taken, in order (D.mu, signalled on D.cv). dead is set by
 // vk_fg_release under the present lock, and the display thread reads it under that lock before each present, so it
@@ -530,7 +530,8 @@ static void display_main(void *arg) {
         const int timed = st->timed, shown = st->n;
         // The frame that stands for the game's: its own when the set shows it, else the set's last frame, the one nearest
         // it (Auto shows the game's frame only when a refresh falls on it). It names the flight thumbnail
-        // (vk_thumbs_frame) and, like the game's own frame, is never left out, so no set loses its thumbnail.
+        // (vk_thumbs_frame) and, like the game's own frame, is never left out for a waiting set, so no set loses its thumbnail;
+        // only a present timeout drops it (the break below).
         int tag = shown - 1;
         for (int k = 0; k < shown; k++)
             if (st->game[k]) tag = k;
@@ -570,6 +571,7 @@ static void display_main(void *arg) {
             vk_present_unlock();
             if (pr < 0) {
                 rt_log("fg: present stalled on frame %d/%d of set %d; dropping rest of set", k + 1, shown, si);
+                skipped += shown - k - 1;   // the rest of the set, the game frame among them, is not shown
                 break;
             }
             if (shown_at) {

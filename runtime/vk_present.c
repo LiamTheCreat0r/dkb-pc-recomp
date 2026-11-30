@@ -530,6 +530,15 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     if (wsys_minimized() || (!g_sc && !g_headless) || !g_sc_n) goto out;
 
     unsigned slot = g_frame % FRAMES;
+    if (!g_fence[slot] || !g_acquire[slot]) {   // left empty by a failed submit below: create them again, or skip the frame
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+        VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (!g_fence[slot] && vkCreateFence(c->device, &fi, NULL, &g_fence[slot]) != VK_SUCCESS)
+            g_fence[slot] = VK_NULL_HANDLE;
+        if (!g_acquire[slot] && vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[slot]) != VK_SUCCESS)
+            g_acquire[slot] = VK_NULL_HANDLE;
+        if (!g_fence[slot] || !g_acquire[slot]) { ret = -1; goto out; }
+    }
     VkResult fw = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
     if (fw != VK_SUCCESS) {   // the slot's command buffer may still run: this frame is skipped, nothing is reused
         vk_device_fault_report(fw);
@@ -760,15 +769,16 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     } else {
         vk_device_fault_report(r);
         rt_log("gfx: present submit failed (%d, slot=%u, frame=%u)", (int)r, slot, g_frame);
-        // Submit failed after vkResetFences and vkAcquireNextImageKHR: recreate g_fence[slot] signaled so the next
-        // present does not stall 5 s on an unsignaled fence, recreate g_acquire[slot] unsignaled so the next acquire
-        // does not reuse a signaled semaphore, and mark the swapchain dirty to reclaim the unpresented image idx.
+        // Submit failed after vkResetFences and vkAcquireNextImageKHR: the acquire's signal on g_acquire[slot] may still
+        // be pending (a failed submit leaves the semaphore as it was), so the device idles under the queue lock before
+        // the pair is recreated: g_fence[slot] signalled so the next present does not stall 5 s on an unsignalled
+        // fence, g_acquire[slot] unsignalled. The swapchain is marked dirty to reclaim the unpresented image idx.
+        vk_queue_lock();
+        vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
         vkDestroyFence(c->device, g_fence[slot], NULL);
-        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
-        vkCreateFence(c->device, &fi, NULL, &g_fence[slot]);
         vkDestroySemaphore(c->device, g_acquire[slot], NULL);
-        VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[slot]);
+        g_fence[slot] = VK_NULL_HANDLE, g_acquire[slot] = VK_NULL_HANDLE;   // the top of the next present re-creates them
         if (r != VK_ERROR_DEVICE_LOST) gfx_window_mark_dirty();
         ret = -1;
     }
