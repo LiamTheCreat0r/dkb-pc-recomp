@@ -23,6 +23,10 @@ straight from the container, without the loose copy; the Bananza installer extra
     python tools\\extract_nup.py <game>.nup --select latest --pack --out build\\extracted\\dkb458752
 
 
+The base, the update and the add-on content may be separate files: give them all (`<base>.nup <update>.nup <dlc>.nup`)
+and the packages of every file are used as if one container held them (Combined). The files must belong together: one
+base, an update and add-on content of that program, no package twice.
+
 A .nx archive (NXFormat) is read the same way: every snapshot of its first application is a package, see extract_nx.py.
 
 zstd comes from `compression.zstd` (Python 3.14), the `zstandard` module, or a `zstd` program on PATH, in that order.
@@ -214,6 +218,108 @@ def open_container(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.Nx(path, sys.modules[__name__])
+
+
+class _CombinedFiles:
+    """container.files[idx] over the file tables of several containers laid end to end."""
+
+    def __init__(self, parts):
+        self.parts = parts   # (first global index, container)
+
+    def __len__(self):
+        first, last = self.parts[-1]
+        return first + len(last.files)
+
+    def locate(self, idx):
+        if not 0 <= idx < len(self):
+            raise IndexError(idx)
+        first, container = next(p for p in reversed(self.parts) if p[0] <= idx)
+        return container, idx - first
+
+    def __getitem__(self, idx):
+        container, local = self.locate(idx)
+        return container.files[local]
+
+
+class Combined:
+    """The packages of several containers presented as one, so install_plan, merged_entries, pack_romfs and write_aoc
+    run unchanged on a base, an update and add-on content that come as separate files. File indices are global (each
+    container's own plus its offset); a package keeps its container and offset in `container` and `offset`, which
+    package_files and file_chunks read through. The packages of every container are renumbered in order.
+
+    Refused: a container given twice, the same package in two containers, two containers that each hold a base, and
+    an update or add-on content whose title id is not the program's (the base's, or the update's when there is no
+    base): an update has the application id, add-on content the application id plus AOC_BASE and a number below
+    0x1000, as aoc_packs reads them."""
+
+    def __init__(self, containers):
+        self.containers = containers
+        self.path = containers[0].path
+        self.file_size = sum(c.file_size for c in containers)
+        parts, offset = [], 0
+        for c in containers:
+            parts.append((offset, c))
+            offset += len(c.files)
+        self.files = _CombinedFiles(parts)
+        self.packages = []
+        for (offset, c) in parts:
+            for pkg in c.packages:
+                pkg.container, pkg.offset, pkg.index = c, offset, len(self.packages)
+                self.packages.append(pkg)
+        self._check()
+
+    def _check(self):
+        paths = [os.path.normcase(os.path.abspath(c.path)) for c in self.containers]
+        if len(set(paths)) != len(paths):
+            raise NupError('the same file is given twice')
+        seen = {}
+        for pkg in self.packages:
+            key = (pkg.kind, pkg.title_id, pkg.version)
+            if key in seen and seen[key].container is not pkg.container:
+                raise NupError(f'{pkg.kind_name} package {pkg.title_id:016x} version {pkg.version} is in both '
+                               f'{seen[key].container.path.name} and {pkg.container.path.name}')
+            seen[key] = pkg
+        if sum(any(p.kind == 0 for p in c.packages) for c in self.containers) > 1:
+            raise NupError('more than one of the files holds a base package')
+        program = next((p for kind in (0, 1) for p in self.packages if p.kind == kind and p.title_id), None)
+        if program is None:
+            return
+        app = program.title_id & ~0xFFF
+        for pkg in self.packages:
+            if not pkg.title_id:
+                continue   # a repacked container can carry title id 0, as aoc_packs allows
+            ok = (pkg.title_id & ~0xFFF) == app if pkg.kind in (0, 1) else \
+                app + AOC_BASE <= pkg.title_id < app + 2 * AOC_BASE
+            if not ok:
+                raise NupError(f'{pkg.kind_name} package {pkg.title_id:016x} in {pkg.container.path.name} does not '
+                               f'belong to the program {program.title_id:016x}')
+
+    def package_files(self, pkg, which):
+        return [(parts, pkg.offset + idx) for parts, idx in pkg.container.package_files(pkg, which)]
+
+    def file_chunks(self, zstd, idx, verify):
+        container, local = self.files.locate(idx)
+        yield from file_chunks(container, zstd, local, verify)
+
+    def close(self):
+        for c in self.containers:
+            c.close()
+
+
+def open_containers(paths):
+    """open_container for one file, a Combined of them for several. Opened files are closed when one fails."""
+    paths = list(paths)
+    if len(paths) == 1:
+        return open_container(paths[0])
+    opened = []
+    try:
+        for p in paths:
+            opened.append(open_container(p))
+        return Combined(opened)
+    except BaseException:
+        for c in opened:
+            c.close()
+        raise
 
 
 def safe_name(name):
@@ -530,7 +636,9 @@ def pick(nup, which):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('nup', type=Path, nargs='?', help='the .nup file (or a .nx: tools/extract_nx.py)')
+    ap.add_argument('nup', type=Path, nargs='*',
+                    help='the .nup file (or a .nx: tools/extract_nx.py); several files give the base, the update and '
+                         'the add-on content as separate containers')
     ap.add_argument('--out', type=Path, help='output folder: <out>\\exefs and <out>\\romfs are written')
     ap.add_argument('--list', action='store_true', help='list the packages and exit')
     ap.add_argument('--package', default='base', help='base (default), update, or an index from --list')
@@ -555,14 +663,15 @@ def main(argv=None):
         kind = Zstd().kind
         print(kind or 'no zstd backend')
         return 0 if kind else 1
-    if args.nup is None:
+    if not args.nup:
         ap.error('the .nup file is required')
     if args.pack and not args.select:
         ap.error('--pack needs --select')
     if args.aoc and not args.select:
         ap.error('--aoc needs --select')
+    nup = None
     try:
-        nup = open_container(args.nup)
+        nup = open_containers(args.nup)
         if args.list or args.out is None:
             list_packages(nup)
             if not args.list:
@@ -603,6 +712,9 @@ def main(argv=None):
     except NupError as e:
         print(f'error: {e}', file=sys.stderr)
         return 1
+    finally:
+        if nup is not None:
+            nup.close()
 
 
 if __name__ == '__main__':

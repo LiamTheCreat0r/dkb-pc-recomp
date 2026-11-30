@@ -258,7 +258,7 @@
  "dkb.ui.pick_romfs": "Choose the loose or packed RomFS folder",
  "dkb.ui.pick_package": "Choose the tool package with llvm, runtime/deps and bin folders",
  "dkb.ui.nup": ".nup file",
- "dkb.ui.pick_nup": "Choose the game's .nup file (or leave it empty and choose the ExeFS and RomFS folders)",
+ "dkb.ui.pick_nup": "Choose the game's .nup file, or select the base, the update and the add-on content files together (or leave it empty and choose the ExeFS and RomFS folders)",
  "dkb.ui.type_nup": "NUP container",
  "dkb.ui.update_mode": "This folder holds a Bananza installation. Setup verifies the recorded source folders and continues from the last completed step.",
  "dkb.need_exefs": "Choose a .nup file, or the ExeFS folder of 1.0.0 or 3.2.0.",

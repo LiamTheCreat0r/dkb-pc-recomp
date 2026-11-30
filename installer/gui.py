@@ -40,7 +40,7 @@ from . import ini
 from . import layout as layouts
 from . import update
 from .runner import InstallError
-from .guilogic import (DKB_STEP_ORDER, DONE, FAILED, GAME_EXE, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, Launcher, Model,
+from .guilogic import (DKB_STEP_ORDER, NUP_SEP, DONE, FAILED, GAME_EXE, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, Launcher, Model,
                        Process, Settings, amount, default_dest, default_game_language, describe_event, install_state,
                        libraries_failed, parse_line, play_command, previous_version, release_page, run_precompile,
                        update_status, warm_command, windows_ui_language, _run_precompile_proc)
@@ -1107,9 +1107,9 @@ class App:
     def pick_file(self, name, pick_id):
         if self.game == 'bananza' and name == 'nup':
             types = [(self.cat('dkb.ui.type_nup'), '*.nup *.nx'), (self.cat('ui.type_all'), '*.*')]
-            path = filedialog.askopenfilename(title=self.cat(pick_id), filetypes=types)
-            if path:
-                self.vars[name].set(os.path.normpath(path))
+            paths = filedialog.askopenfilenames(title=self.cat(pick_id), filetypes=types)
+            if paths:   # the base, the update and the add-on content may be separate files
+                self.vars[name].set(NUP_SEP.join(os.path.normpath(p) for p in paths))
             return
         if self.game == 'bananza':
             path = filedialog.askdirectory(title=self.cat(pick_id), mustexist=True)

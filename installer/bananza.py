@@ -249,13 +249,15 @@ def translator_identity(layout):
     return tool_module(layout, 'build_xlate.py').identity()
 
 
-def nup_source(layout, path, select):
+def nup_source(layout, paths, select):
     """What a .nup install takes from the container, from its table of contents alone: the target (by the recorded
     SHA-256 of main), the ExeFS hashes checked against the target's, and the RomFS file list (path, size, SHA-256) in
-    the format and order inventory() gives for a loose folder. Nothing is decompressed or written."""
+    the format and order inventory() gives for a loose folder. Nothing is decompressed or written. `paths` is one file,
+    or the base, update and add-on content files that together make the container (tools/extract_nup.py Combined)."""
     tool = tool_module(layout, 'extract_nup.py')
+    path = ', '.join(map(str, paths))
     try:
-        container = tool.open_container(path)
+        container = tool.open_containers(paths)
     except (tool.NupError, OSError, ValueError, UnicodeDecodeError) as e:
         raise InstallError('dkb.nup_invalid', path=str(path), detail=str(e)) from None
     try:
@@ -319,6 +321,8 @@ def preflight(layout, options, dest, temp, rep):
     if old is not None and (old.get('game') not in TARGETS or old.get('destination') != str(dest)):
         raise InstallError('dkb.dest_unrelated', path=str(dest))
     nup_arg = getattr(options, 'nup', None)
+    if nup_arg and not isinstance(nup_arg, (list, tuple)):
+        nup_arg = [nup_arg]   # --nup may repeat; the window and tests hand over one path
     nup_package = getattr(options, 'nup_package', None)
     # A package choice only means something for a .nup, so it counts as asking for one next to folders too.
     if (nup_arg or nup_package) and (options.exefs or options.romfs):
@@ -326,15 +330,15 @@ def preflight(layout, options, dest, temp, rep):
     recorded = old['sources'] if old else {}
     use_recorded_source = not (nup_arg or options.exefs or options.romfs)
     if use_recorded_source and recorded.get('nup'):
-        nup_arg = Path(recorded['nup'])
+        nup_arg = [Path(recorded['nup']), *map(Path, recorded.get('nup_extra', ()))]
     select = nup_package or (recorded.get('nup_package') if nup_arg else None) or 'latest'
     if select not in NUP_SELECT:
         raise InstallError('dkb.nup_invalid', path=str(nup_arg), detail=f'unknown package choice {select}')
     if nup_arg:
-        for p in (nup_arg, dest, temp):
+        for p in (*nup_arg, dest, temp):
             ensure_plain(p.absolute())
-        nup_arg = nup_arg.resolve()
-        source_missing = not nup_arg.is_file()
+        nup_arg = [p.resolve() for p in nup_arg]
+        source_missing = not all(p.is_file() for p in nup_arg)
     else:
         exefs_arg = options.exefs or (Path(recorded['exefs']) if recorded.get('exefs') else None)
         romfs_arg = options.romfs or (Path(recorded['romfs']) if recorded.get('romfs') else None)
@@ -355,7 +359,9 @@ def preflight(layout, options, dest, temp, rep):
             raise InstallError('dkb.need_nup')
         rep.progress('check', 'dkb_base')
         game, hashes, files = nup_source(layout, nup_arg, select)
-        inputs, sources = (nup_arg,), {'nup': str(nup_arg), 'nup_package': select}
+        inputs, sources = tuple(nup_arg), {'nup': str(nup_arg[0]), 'nup_package': select}
+        if len(nup_arg) > 1:   # one file keeps the state it always had
+            sources['nup_extra'] = [str(p) for p in nup_arg[1:]]
     else:
         if not exefs_arg or not romfs_arg:
             raise InstallError('dkb.need_folders')
@@ -374,7 +380,7 @@ def preflight(layout, options, dest, temp, rep):
             sources['romfs_in_place'] = True
     in_place = bool(sources.get('romfs_in_place'))
     if getattr(options, 'romfs_in_place', False) and not in_place:
-        raise InstallError('dkb.in_place_folder', path=str(nup_arg))
+        raise InstallError('dkb.in_place_folder', path=', '.join(map(str, nup_arg)))
     if old is not None and old['game'] != game:
         raise InstallError('dkb.dest_unrelated', path=str(dest))
     if dest.exists() and not dest.is_dir():
@@ -435,7 +441,8 @@ def preflight(layout, options, dest, temp, rep):
     missing = [p for p in (layout.clang, layout.ninja, layout.recomp / 'gen.py',
                            layout.recomp / f'patches-{game}.txt', layout.tools / 'dkb_pack_romfs.py',
                            *([layout.tools / 'extract_nup.py'] if nup_arg else []),
-                           *([layout.tools / 'extract_nx.py'] if nup_arg and nup_arg.suffix.lower() == '.nx' else []),
+                           *([layout.tools / 'extract_nx.py'] if nup_arg and any(
+                               p.suffix.lower() == '.nx' for p in nup_arg) else []),
                            layout.tools / 'dkb_shader_census.py',
                            layout.tools / 'dkb_wide_layout.py', layout.tools / 'ultrawide_layout.py',
                            layout.tools / 'dkb_ps_prompts.py', layout.tools / 'data' / f'expected-{game}.json')
@@ -651,8 +658,12 @@ class Data(Step):
             parts.append(['romfs_in_place', ctx.info['sources']['romfs']])
         if 'nup' in ctx.info['sources']:   # folder installs keep the key they had before .nup input existed
             parts += [sha256(ctx.layout.tools / 'extract_nup.py'), ctx.info['sources']['nup_package']]
-            if ctx.info['sources']['nup'].lower().endswith('.nx'):
+            files = [ctx.info['sources']['nup'], *ctx.info['sources'].get('nup_extra', ())]
+            if any(f.lower().endswith('.nx') for f in files):
                 parts.append(sha256(ctx.layout.tools / 'extract_nx.py'))
+            if len(files) > 1:
+                # Add-on content is not in the RomFS list the key already holds, so name every file by name and size.
+                parts.append(sorted((Path(f).name, Path(f).stat().st_size) for f in files))
         return digest(*parts)
 
     def current(self, ctx, record):
@@ -686,7 +697,7 @@ class Data(Step):
             # below against the preflight list taken from the same records.
             romfs = Path(sources['nup'])
             run_tool(ctx, self.id, [ctx.layout.python, ctx.layout.tools / 'extract_nup.py', romfs,
-                                     '--select', sources['nup_package'], '--pack', '--aoc', '--out', stage])
+                                     *sources.get('nup_extra', ()), '--select', sources['nup_package'], '--pack', '--aoc', '--out', stage])
         else:
             exefs = Path(sources['exefs'])
             for name in ctx.info['hashes']:

@@ -241,7 +241,7 @@
  "dkb.ui.pick_romfs": "选择零散或打包的 RomFS 文件夹",
  "dkb.ui.pick_package": "选择包含 llvm、runtime/deps 和 bin 文件夹的工具包",
  "dkb.ui.nup": ".nup 文件",
- "dkb.ui.pick_nup": "选择游戏的 .nup 文件（也可以留空，改为选择 ExeFS 和 RomFS 文件夹）",
+ "dkb.ui.pick_nup": "选择游戏的 .nup 文件，或同时选择本体、更新和附加内容文件（也可以留空，改为选择 ExeFS 和 RomFS 文件夹）",
  "dkb.ui.type_nup": "NUP 容器",
  "dkb.ui.update_mode": "此文件夹中已有《蕉力全开》的安装。安装程序会校验记录的源文件夹，并从最后完成的步骤继续。",
  "dkb.need_exefs": "请选择 .nup 文件，或 1.0.0 / 3.2.0 的 ExeFS 文件夹。",

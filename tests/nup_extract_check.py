@@ -432,5 +432,69 @@ class ExtractNupTest(unittest.TestCase):
             shutil.rmtree(out_dir, ignore_errors=True)
 
 
+class SplitContainersTest(unittest.TestCase):
+    """The base, the update and the add-on content as separate files give what one container holding them gives."""
+    APP = 0x0100AAAA00BBB000
+    BASE = (0, APP, 0, BASE_TREES)
+    UPDATE = (1, APP + 0x800, 65536, UPDATE_TREES)
+    DLC = (2, APP + 0x1000, 1, {'romfs': {'dlc': {'f.bin': b'dlc data'}}})
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def write(self, name, *packages):
+        path = self.dir / name
+        path.write_bytes(build(list(packages), use_zstd=True))
+        return path
+
+    def extract(self, out, *paths):
+        code, _, err = run(*paths, '--out', out, '--select', 'latest', '--pack', '--aoc', '--quiet')
+        self.assertEqual(code, 0, err)
+        return {p.relative_to(out).as_posix(): p.read_bytes() for p in sorted(out.rglob('*')) if p.is_file()
+                and p.name != 'index.json'}
+
+    def test_split_matches_combined(self):
+        whole = self.write('all.nup', self.BASE, self.UPDATE, self.DLC)
+        base, update, dlc = (self.write('b.nup', self.BASE), self.write('u.nup', self.UPDATE),
+                             self.write('d.nup', self.DLC))
+        expected = self.extract(self.dir / 'whole', whole)
+        self.assertIn('aoc/aoc-0/romfs.bin', expected)
+        for order in ((base, update, dlc), (dlc, update, base), (update, base, dlc)):
+            self.assertEqual(self.extract(self.dir / 'split', *order), expected)
+            shutil.rmtree(self.dir / 'split')
+        both = self.write('bu.nup', self.BASE, self.UPDATE)   # a file may hold several packages
+        self.assertEqual(self.extract(self.dir / 'pair', both, dlc), expected)
+
+    def test_listing_and_plan_over_several_files(self):
+        base, update = self.write('b.nup', self.BASE), self.write('u.nup', self.UPDATE)
+        code, out, _ = run(base, update, '--list')
+        self.assertEqual(code, 0)
+        self.assertIn('[0] base', out)
+        self.assertIn('[1] update', out)
+        with contextlib.closing(nup.open_containers([base, update])) as parsed:
+            plan = nup.install_plan(parsed, 'latest')
+            self.assertEqual((plan['exefs'].index, [p.index for p in plan['romfs']]), (1, [0, 1]))
+
+    def test_refusals(self):
+        base, update = self.write('b.nup', self.BASE), self.write('u.nup', self.UPDATE)
+        cases = {
+            'a second base': (base, self.write('b2.nup', (0, self.APP, 1, BASE_TREES)), 'more than one'),
+            'the same file twice': (base, base, 'twice'),
+            'the same package twice': (base, update, self.write('u2.nup', self.UPDATE), 'is in both'),
+            'another program update': (base, self.write('x.nup', (1, 0x0100BBBB00CCC800, 7, UPDATE_TREES)),
+                                       'does not belong'),
+            'another program DLC': (base, self.write('y.nup', (2, 0x0100BBBB00CCD000, 1, self.DLC[3])),
+                                    'does not belong'),
+            'an update-only id as DLC': (base, self.write('z.nup', (2, self.APP + 0x2000, 1, self.DLC[3])),
+                                         'does not belong'),
+        }
+        for what, (*paths, message) in cases.items():
+            code, _, err = run(*paths, '--list')
+            self.assertEqual(code, 1, what)
+            self.assertIn(message, err, what)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

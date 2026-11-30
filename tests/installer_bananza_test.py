@@ -1437,6 +1437,28 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(self.run_install()[0], 0)
         self.assertEqual(self.calls, [])
 
+    def test_nup_split_into_base_and_dlc_files(self):
+        base = self.write_nup()
+        dlc = Path(self.work.name) / 'dlc.nup'
+        dlc.write_bytes(build_nup([(2, self.TITLE + 0x1000, 1, {'romfs': {'d.bin': b'dlc'}})]))
+        for name in ('romfs_index.py', 'check_content.py'):   # the fixture's copy is a stub; add-on content needs them
+            shutil.copy(ROOT/'tools'/name, self.root/'tools')
+        self.options.nup = [base, dlc]
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        state = b.statefile.load(self.dest, b.STATE)
+        self.assertEqual(state['sources'], {'nup': str(base.resolve()), 'nup_extra': [str(dlc.resolve())],
+                                            'nup_package': 'latest'})
+        self.assertEqual((self.dest/'aoc-0'/'romfs.bin').read_bytes(), b'dlc')
+        extract = next(c for step, c in self.calls if step == 'dkb_data')
+        self.assertEqual([str(x) for x in extract[extract.index(str(base.resolve())):][:2]],
+                         [str(base.resolve()), str(dlc.resolve())])
+        # A resume with the destination alone reuses both recorded files.
+        self.calls.clear()
+        self.options.nup = None
+        self.assertEqual(self.run_install()[0], 0)
+        self.assertEqual(self.calls, [])
+
     def test_removed_recorded_nup_updates_from_installed_game_data(self):
         path = self.write_nup()
         self.assertEqual(self.run_install()[0], 0)
@@ -1572,6 +1594,15 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual((error['id'], error.get('step')), ('dkb.tool_failed', 'dkb_data'))
         self.assertFalse((self.dest/'romfs/romfs.bin').exists())
         self.assertFalse((self.dest/'exefs').exists())
+
+    def test_form_takes_several_nup_files(self):
+        path = self.write_nup()
+        form = Form(game='bananza', dest=str(self.dest), nup=f'{path}|{path}')
+        self.assertEqual(form.problems(), [])
+        command = form.command('python')
+        self.assertEqual([command[i + 1] for i, c in enumerate(command) if c == '--nup'], [str(path)] * 2)
+        self.assertEqual(Form(game='bananza', dest=str(self.dest), nup=f'{path}|{path}.missing').problems(),
+                         ['dkb.need_nup'])
 
     def test_form_takes_a_nup_instead_of_folders(self):
         path = self.write_nup()

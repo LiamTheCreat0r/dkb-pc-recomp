@@ -26,6 +26,7 @@ from .events import render
 
 TEXT = Path(__file__).resolve().parent / 'text'
 UI_LANGUAGES = ('en', 'ru', 'zh')
+NUP_SEP = '|'   # between the files of the .nup field: not a character a Windows file name can hold
 STEP_ORDER = ('check', 'extract', 'lift', 'compile', 'prepare', 'cleanup')
 DKB_STEP_ORDER = ('check', 'dkb_data', 'dkb_translator', 'lift', 'compile', 'dkb_shaders', 'dkb_wide', 'dkb_prompts',
                   'dkb_fsr4', 'dkb_dlss', 'dkb_renhdrum', 'dkb_verify', 'cleanup')
@@ -147,6 +148,10 @@ class Form:
         except statefile.StateError:
             return None
 
+    def nup_files(self):
+        """The .nup field as paths: one, or the base, update and add-on files joined with NUP_SEP."""
+        return [f.strip() for f in self.nup.split(NUP_SEP) if f.strip()]
+
     def update_mode(self):
         return self.installed_state() is not None
 
@@ -160,7 +165,7 @@ class Form:
         if self.game == 'bananza':
             nup = self.nup.strip()
             if nup:   # a .nup replaces both folders
-                if not Path(nup).is_file():
+                if not all(Path(f).is_file() for f in self.nup_files()):
                     found.append('dkb.need_nup')
                 if self.exefs.strip() or self.romfs.strip():
                     found.append('dkb.nup_and_folders')
@@ -195,7 +200,7 @@ class Form:
                   ('--lang', self.lang), ('--dest', self.dest))
         if self.game == 'bananza':
             cmd += ['--game', 'bananza']
-            fields = (('--nup', self.nup), ('--exefs', self.exefs), ('--romfs', self.romfs), ('--package', self.package),
+            fields = (*(('--nup', f) for f in self.nup_files()), ('--exefs', self.exefs), ('--romfs', self.romfs), ('--package', self.package),
                       ('--lang', self.lang), ('--dest', self.dest))
         for flag, value in fields:
             if value.strip():

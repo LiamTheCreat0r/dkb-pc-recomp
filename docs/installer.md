@@ -20,6 +20,14 @@ SHA-256 is in the superblock. `tools/extract_nup.py` reads it (an independent re
   the update's RomFS laid over it, a file of the update replacing the one at the same path and folders merging
   (`NupContainer::MergeShadowDirs`). A standalone update package without a base gives its own trees.
   `--nup-package base` installs 1.0.0 from a container that also holds an update. Add-on content is ignored.
+- The base, the update and the add-on content may be separate `.nup` files: repeat `--nup` (`--nup base.nup --nup
+  update.nup --nup dlc.nup`), or select them together in the window's picker (the field then lists them joined by
+  `|`). `extract_nup.py` takes several files too and presents their packages as one container (`Combined`), so the
+  choice above is made over all of them: the base from the file that holds one, the newest update from any, add-on
+  content from all. It refuses two bases, a package given twice, and an update or add-on content whose title id does
+  not belong to the base's program (`dkb.nup_invalid`). The record of the install keeps the first file as `nup` and
+  the others as `nup_extra`; the data step's key also names every file and its size, so adding or swapping a file
+  runs it again. `--source` and RecompLauncher's manifest take one path, so they stay with one file.
 - Preflight reads only the table of contents: the target by the recorded SHA-256 of `main`, every pinned ExeFS hash
   against its record, and the RomFS file list (path, size, SHA-256) in the form a loose folder gives, so the identity
   of the data step is the same as for the same files in a folder. An update that is neither target stops with
