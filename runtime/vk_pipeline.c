@@ -2875,7 +2875,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         promote(p);
         // Only a one-shot draw (ONESHOT_WAIT_MS, seconds) steals: a full-screen draw's budget is a few ms, and a stolen
         // build cannot be cut short, so stealing there would turn the budget's skip into a whole cold build.
-        if (wait_ms >= 1000 && (!P.gpl || s->gs)) job_steal(p);   // create_graphics counts its build as the render thread's pipeline time
+        if (wait_ms >= 1000 && !P.gpl) job_steal(p);   // create_graphics counts its build as the render thread's pipeline time
         uint64_t p0 = wait_ms ? perf_begin() : 0;   // the wait counts as the render thread's pipeline time
         double now;
         while (p->building && !p->info.pipeline && wait_ms && (now = now_ms()) < end)
