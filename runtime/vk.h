@@ -230,8 +230,8 @@ void vk_hdr_release(void);   // before the device goes away
 void vk_present_flip(void);
 void vk_present_lock(void);     // the lock vk_present_release runs under (vk_framegen.c display_main)
 // vk_present_image under vk_present_lock, gfx_window_start called before the lock was taken (the start lock is never
-// taken under the present lock)
-void vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
+// taken under the present lock). Returns 1 presented, 0 skipped, -1 fence/acquire timeout or submit failure.
+int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_backend.c: until kern_now_ns() reaches at: a sleep to 1 ms before it, then yields
 void vk_wait_until(uint64_t at);
 void vk_present_unlock(void);
