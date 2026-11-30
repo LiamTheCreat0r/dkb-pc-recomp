@@ -170,6 +170,7 @@ def main():
         definition(mem, 'static void pre_cut_copy('),
         definition(mem, 'static int pre_map_covers('),
         definition(mem, 'static void pre_scan_staged_range('),
+        definition(mem, 'static int pre_staged_settled('),
         definition(mem, 'static void pre_map_rawify_batch('),
         definition(mem, 'static int pre_need_scan('),
         definition(mem, 'static void pre_collect_uncovered('),

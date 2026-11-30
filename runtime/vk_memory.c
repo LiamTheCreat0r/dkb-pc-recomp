@@ -2730,7 +2730,14 @@ uint32_t vk_mem_wb_tag(uint32_t tag) {
     return old;
 }
 static uint32_t mepoch;                // replay: its write-watch snapshot epoch (vk_texture_epoch)
-typedef struct { PoolRec *r; uint64_t off, size; uint32_t tag; uint8_t pre_scanned; } MRange;   // tag: a write-back's (vk_mem_wb_tag)
+// tag: a write-back's (vk_mem_wb_tag). pre_scanned: the pre-snapshot pass (pre_collect_uncovered, pre_reserve_end) has
+// already handled this entry, so a later pass skips it. For an entry of a sealed part (tag below pre_sealed_next) it
+// means the range was made raw-only and every page of it is in the raw-only list, so doing that again would change
+// nothing unless a new snapshot appeared over it, and the pre-snapshot pass takes none over a covered range. For an entry
+// of a part still recording it means its own snapshot is in place and valid. A staged entry gets it only when
+// pre_staged_settled says the scan saw every page. The entry must not grow afterwards (range_add and wb_range_add
+// refuse): bytes added later would be skipped.
+typedef struct { PoolRec *r; uint64_t off, size; uint32_t tag; uint8_t pre_scanned; } MRange;
 static MRange *pend, *wbl;             // replay: copies for the next prologue; GPU writes into mirrors this submission
 static int npend, cpend, nwbl, cwbl;
 static _Thread_local VkBufferCopy *mregions;   // vkCmdCopyBuffer regions: the replay thread's and the write-back thread's
@@ -3022,7 +3029,7 @@ static void wb_range_add(MRange **a, int *n, int *cap, PoolRec *r, uint64_t off,
 }
 
 static void range_add(MRange **a, int *n, int *cap, PoolRec *r, uint64_t off, uint64_t size) {
-    if (*n && (*a)[*n - 1].r == r && (*a)[*n - 1].off + (*a)[*n - 1].size == off) {
+    if (*n && (*a)[*n - 1].r == r && (*a)[*n - 1].off + (*a)[*n - 1].size == off && !(*a)[*n - 1].pre_scanned) {
         (*a)[*n - 1].size += size;
         return;
     }
@@ -6748,13 +6755,14 @@ void vk_mem_gpu_wrote_many(void *pool, VkBuffer buffer, const uint64_t (*runs)[2
             if (runs[i][1] > runs[i][0]) ft_stamp(r, runs[i][0] - base, runs[i][1] - runs[i][0]);
     if (count_quiet) {
         WbLocal *w = wb_local();
+        plat_mutex_lock(&w->lock);   // pre_collect_uncovered walks w->s and w->a under it
         if (r->sfeed) {
             while (w->cs < w->ns + (int)n) grow((void **)&w->s, &w->cs, sizeof *w->s);
             for (uint32_t i = 0; i < n; i++)
                 if (runs[i][1] > runs[i][0]) range_add(&w->s, &w->ns, &w->cs, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
+            plat_mutex_unlock(&w->lock);
             return;
         }
-        plat_mutex_lock(&w->lock);
         while (w->cap < w->n + (int)n) grow((void **)&w->a, &w->cap, sizeof *w->a);
         for (uint32_t i = 0; i < n; i++)
             if (runs[i][1] > runs[i][0]) wb_range_add(&w->a, &w->n, &w->cap, r, runs[i][0] - base, runs[i][1] - runs[i][0]);
@@ -7226,6 +7234,20 @@ static void pre_scan_staged_range(PoolRec *r, uint64_t off, uint64_t size, MRang
     }
 }
 
+// Whether pre_scan_staged_range looks at every page of the range: without staged_fault it always does; with it, only
+// once the pool has settled (all pages cpu_read, no flip this submission). Until then a skipped page may flip later and
+// get a snapshot holding an earlier part's bytes, so a sealed entry stays unscanned and is made raw again.
+static int pre_staged_settled(PoolRec *r, uint64_t off, uint64_t size) {
+    if (!staged_fault) return 1;
+    uint8_t *cr = __atomic_load_n(&r->cpu_read, __ATOMIC_ACQUIRE);
+    if (!cr || __atomic_load_n(&r->cr_flip_sub, __ATOMIC_ACQUIRE) == msub) return 0;
+    uint64_t b = off + size, lim = r->import_hi - r->import_lo;
+    if (b > lim) b = lim;
+    for (uint64_t x = off & ~0xfffull; x < b; x += 0x1000)
+        if (!__atomic_load_n(&cr[x >> 12], __ATOMIC_RELAXED)) return 0;
+    return 1;
+}
+
 // Turns the parts of m's segments overlapping in[0..nin) into raw-only segments (pb NULL) in one linear merge: a later
 // part's snapshot already holds the bytes of an earlier part's write, so only a raw copy writes them back.
 static void pre_map_rawify_batch(PreMap *m, const MRange *in, int nin) {
@@ -7316,15 +7338,15 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
         if (s_adv) stw_scan = i + 1;
         if ((uint64_t)stw[i].tag < pre_sealed_next) {
             if (stw[i].pre_scanned) continue;
-            stw[i].pre_scanned = 1;
             uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
             if (b > lim) b = lim;
             if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
             pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
+            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
             continue;
         }
-        stw[i].pre_scanned = 1;
         pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, stmp, nstmp, cstmp);
+        if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
     }
     mirror_unlock(locked);
     // wb_locals is append-only (head inserted with release order): walk without mirror_lock so slice workers in
@@ -7360,21 +7382,22 @@ static void pre_collect_uncovered(uint32_t upto, MRange **wtmp, int *nwtmp, int 
             if (ss_adv) w->scan_s = i + 1;
             if ((uint64_t)w->s[i].tag < pre_sealed_next) {
                 if (w->s[i].pre_scanned) continue;
-                w->s[i].pre_scanned = 1;
                 uint64_t lim = w->s[i].r->import_hi - w->s[i].r->import_lo, a = w->s[i].off, b = a + w->s[i].size;
                 if (b > lim) b = lim;
                 if (a < b) range_add(&skill, &nskill, &cskill, w->s[i].r, a, b - a);
                 pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
+                if (pre_staged_settled(w->s[i].r, w->s[i].off, w->s[i].size)) w->s[i].pre_scanned = 1;
                 continue;
             }
-            w->s[i].pre_scanned = 1;
             pre_scan_staged_range(w->s[i].r, w->s[i].off, w->s[i].size, stmp, nstmp, cstmp);
+            if (pre_staged_settled(w->s[i].r, w->s[i].off, w->s[i].size)) w->s[i].pre_scanned = 1;
         }
         if (!w_def) w->has_new = 0;
         plat_mutex_unlock(&w->lock);
     }
-    // Rawify stale snapshots immediately (pure CPU metadata update) so even a pool with cr_flip_sub == msub whose
-    // prologue is skipped by vk_mem_mirror_pending_for loses stale spre_map snapshots.
+    // Make the snapshots over the ranges of sealed parts raw-only now. This only edits the maps on the CPU. It runs
+    // before the cpu_read early returns in pre_scan_staged_range, so a pool flipped to CPU reads (cr_flip_sub == msub,
+    // whose prologue vk_mem_mirror_pending_for skips) loses its stale snapshots too.
     if (nwkill) pre_map_rawify_batch(&wpre_map, wkill, nwkill);
     if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
     pre_seen_walk_writes = seen_walk;
@@ -7437,15 +7460,15 @@ static void pre_reserve_end(uint64_t fence) {
         for (int i = 0; i < nstw; i++) {
             if ((uint64_t)stw[i].tag < pre_sealed_next) {   // already submitted: raw write-back, kept out of snapshots
                 if (stw[i].pre_scanned) continue;
-                stw[i].pre_scanned = 1;
                 uint64_t lim = stw[i].r->import_hi - stw[i].r->import_lo, a = stw[i].off, b = a + stw[i].size;
                 if (b > lim) b = lim;
                 if (a < b) range_add(&skill, &nskill, &cskill, stw[i].r, a, b - a);
                 pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &pre_sraw, &pre_nsraw, &pre_csraw);
+            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
                 continue;
             }
-            stw[i].pre_scanned = 1;
             pre_scan_staged_range(stw[i].r, stw[i].off, stw[i].size, &stmp, &nstmp, &cstmp);
+            if (pre_staged_settled(stw[i].r, stw[i].off, stw[i].size)) stw[i].pre_scanned = 1;
         }
         if (nskill) pre_map_rawify_batch(&spre_map, skill, nskill);
         if (pre_nsraw) pre_cover_ranges(c, &spre_map, pre_sraw, pre_nsraw, 1, fence, 1), pre_nsraw = 0;

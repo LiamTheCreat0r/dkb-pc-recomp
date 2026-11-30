@@ -1026,12 +1026,55 @@ static void test_gh582_rawify_and_scale(void) {
     free(cr_big);
 }
 
+static void test_gh582_scanned_staged_entries(void) {
+    staged_fault = 1;
+    uint8_t cr_all[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    PoolRec pool = {.kind = POOL_IMPORT, .lo = 0x700000, .size = 0x8000,
+                    .import_lo = 0x700000, .import_hi = 0x708000, .sfeed = 1, .cpu_read = cr_all};
+
+    // 1. range_add refuses to grow a scanned entry: a later part's write next to it gets an entry of its own, so the
+    //    sealed part's range is not extended by bytes whose snapshot already holds the earlier part's write.
+    reset_pre_state();
+    pre_sealed_next = 1;
+    range_add(&stw, &nstw, &cstw, &pool, 0x0000, 0x1000);   // tag 0: sealed
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 40);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 1);
+    range_add(&stw, &nstw, &cstw, &pool, 0x1000, 0x1000);
+    CHECK(nstw == 2 && stw[0].size == 0x1000 && stw[1].pre_scanned == 0);
+    pre_walk_writes++;
+    pre_reserve_end(40);
+    CHECK(pre_raw_only(&spre_map, &pool, 0x1000, 0x2000));
+    CHECK(stw[0].size == 0x1000 && stw[0].pre_scanned == 1);
+
+    // 2. A staged page that turns cpu_read after the sealed entry over it was scanned: the scan skipped the page, so
+    //    the entry must stay unscanned and pre_reserve_end makes the snapshot a later part took over it raw.
+    reset_pre_state();
+    uint8_t cr_pg[8] = {0, 1, 1, 1, 1, 1, 1, 1};
+    PoolRec fpool = {.kind = POOL_IMPORT, .lo = 0x800000, .size = 0x8000,
+                     .import_lo = 0x800000, .import_hi = 0x808000, .sfeed = 1, .cpu_read = cr_pg};
+    pre_sealed_next = 1;
+    stw[nstw++] = (MRange){&fpool, 0x0000, 0x1000, 0, 0};   // part 0 wrote page 0 while it was not cpu_read
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 41);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 0);
+    cr_pg[0] = 1;                                            // the page flips; part 1 snapshots it
+    stw[nstw++] = (MRange){&fpool, 0x0000, 0x1000, 1, 0};
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 41);
+    CHECK(pre_map_covers(&spre_map, &fpool, 0x0000, 0x1000) && !pre_raw_only(&spre_map, &fpool, 0x0000, 0x1000));
+    pre_reserve_end(41);
+    CHECK(pre_raw_only(&spre_map, &fpool, 0x0000, 0x1000));
+    CHECK(stw[0].pre_scanned == 1);
+}
+
 int main(void) {
     test_wb_diff_copy_and_pages();
     test_pre_map_and_telescoping();
     test_st_w_merge_scan();
     test_size_zero_ssbo_bounds();
     test_gh582_rawify_and_scale();
+    test_gh582_scanned_staged_entries();
     reset_pre_state();
     free(mock_staging_buf);
     printf("mirror_wb_diff: %d checks, %d failures\n", checks, failures);
