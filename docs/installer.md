@@ -19,7 +19,8 @@ SHA-256 is in the superblock. `tools/extract_nup.py` reads it (an independent re
   the default, the ExeFS of the newest update package (the base's when the update has none) and the base RomFS with
   the update's RomFS laid over it, a file of the update replacing the one at the same path and folders merging
   (`NupContainer::MergeShadowDirs`). A standalone update package without a base gives its own trees.
-  `--nup-package base` installs 1.0.0 from a container that also holds an update. Add-on content is ignored.
+  `--nup-package base` installs 1.0.0 from a container that also holds an update; its add-on content is still
+  installed (`extract_nup.py --aoc` writes every add-on package whatever `--select` is).
 - The base, the update and the add-on content may be separate `.nup` files: repeat `--nup` (`--nup base.nup --nup
   update.nup --nup dlc.nup`), or select them together in the window's picker (the field then lists them joined by
   `|`). `extract_nup.py` takes several files too and presents their packages as one container (`Combined`), so the
