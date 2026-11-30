@@ -341,6 +341,26 @@
 # pad_background = 1
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
+# Gyro bias calibration (1 = on): the Controls tab's "Calibrate gyro" row measures the controller's resting drift over
+# two seconds and subtracts it from the gyro readings, which removes the yaw drift; an attempt where the controller
+# moved is rejected and the row says so. Nothing changes until a controller is calibrated. Off, the fusion takes the raw
+# gyro and an attempt in progress is dropped; the four keys below stay in the file, so turning it back on restores the
+# last calibration.
+# gyro_calibration = 1
+# Gyro drift at rest (1 = on, off by default): whenever the controller lies still (on a table, not held) for half a second, the game
+# learns the drift left in its gyro, after the calibration above if there is one, and subtracts it, as the Switch's
+# hid service does for its own controllers. It catches a bias that changes as the controller warms up and works
+# without a calibration. The log says "gyro drift at rest learned" once it has settled. A controller held in the hand
+# is not learned from, and there is no dead zone, so slow aiming is untouched. Off, nothing is learned or subtracted.
+# gyro_auto_bias = 0
+# The measured bias in rad/s and the controller it was measured from, written by the game when calibration finishes;
+# they are not meant to be typed. The bias applies only while gyro_bias_pad names the connected controller (its name,
+# plus a hash of its serial number when it reports one), so another controller starts with no bias. One controller's
+# bias is kept: calibrating another one replaces it.
+# gyro_bias_x = 0
+# gyro_bias_y = 0
+# gyro_bias_z = 0
+# gyro_bias_pad = Nintendo Switch Pro Controller #1a2b3c4d
 # rumble = 1
 # Rumble strength in percent (0 to 300; 0 = off) and the exponent on the amplitude (0.2 to 1.5; lower = weak pulses
 # stronger, 1 = linear). rumble_triggers = 1 also drives the impulse triggers of an Xbox pad.

@@ -228,6 +228,27 @@ Without the above, Windows does not present the Switch 2 Pro Controller as a gam
 
 Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as tested) give buttons and rumble but no motion: their virtual DualShock 4 reports a gyro and an accelerometer that never change, so motion aiming and Ultrahand rotation do nothing. Run one bridge at a time; Steam Input can also claim the controller, so close Steam if the bridge does not find it.
 
+## Gyro drift and calibration
+
+The six-axis fusion (`runtime/motion_fusion.c`) corrects pitch and roll toward gravity, but yaw has no reference, so a
+controller whose gyro reads a little off at rest turns the aim slowly on its own. Each controller has its own offset
+(TotK Recomp's pull request #1197 measured about 8 degrees per second on one Switch Pro Controller). **Calibrate gyro** in F1 > Controls > Controller measures it: put the controller down or hold it still,
+press the row, and leave the controller alone for about two seconds. The first half second is skipped (the press shakes
+it), the next second is averaged per axis, and that average is taken off every gyro sample from then on. An attempt
+where the controller moved (a per-axis standard deviation over 0.04 rad/s) is rejected, the row says so and the bias in
+effect stays. The row shows the controller's name once a bias is in effect.
+
+The bias goes to `dkb.ini` (`gyro_bias_x`, `gyro_bias_y`, `gyro_bias_z` in rad/s and `gyro_bias_pad`, the controller's
+name plus a hash of its serial number) and is loaded when that same controller is opened again; another controller, or
+the same one read through Steam Input, starts with none. `gyro_calibration = 0` (*Gyro bias calibration*, live) takes
+the raw gyro again without deleting the saved keys. `gyro_auto_bias = 1` (*Gyro drift learning at rest*, live, off by
+default) also learns the drift left after calibration whenever the controller lies still on a table for half a second,
+for a bias that changes as the controller warms up; a controller held in the hand is not learned from. The log has
+`motion: gyro bias calibrated ...`, `input: gyro bias loaded from dkb.ini ...` and `motion: gyro drift at rest learned
+...` lines. This is TotK Recomp's calibration (pull request #1197, its follow-ups and the drift tracker after pull
+request #380). Switch 2 controllers over Bluetooth (`switch2 = 1`) already take their factory and resting gyro offset
+off in `runtime/switch2.c` before the fusion sees them.
+
 ## Steam Input and motion
 
 A game Steam starts sees Steam's virtual gamepad in place of the controllers Steam Input reads (Steam lists them in
