@@ -1,0 +1,19 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// reactive_mask = view (runtime/vk_reactive.c): the upscaled picture in grey with the reactive mask over it in red, in
+// place of the picture, to see which pixels the mask marks. The mask is at the render size and is stretched to the
+// output; the output image's format is the game's, so it is written without a format qualifier.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D picture;     // the upscaler's picture at the output size
+layout(binding = 1) uniform sampler2D mask;        // the mask at the render size, linear clamp
+layout(binding = 2) uniform writeonly image2D dst;
+layout(push_constant) uniform P { ivec2 size; } pc;
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    const vec3 c = texelFetch(picture, p, 0).rgb;
+    const float grey = 0.6 * dot(max(c, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+    const float m = textureLod(mask, (vec2(p) + 0.5) / vec2(pc.size), 0.0).r;
+    imageStore(dst, p, vec4(mix(vec3(grey), vec3(1.0, 0.0, 0.0), m), 1.0));
+}
