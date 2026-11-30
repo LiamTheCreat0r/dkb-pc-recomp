@@ -142,24 +142,31 @@ typedef struct Pipe {
 // Windows driver crashes in vkGetPipelineCacheData when a build is under way on another thread (Longshot met it every
 // few minutes of play and gates the two the same way: gpu/vk/vk_draw.cpp PcacheFetch and PcacheUse, f41a5c59, #190). There the builds
 // count themselves and the save waits until none runs; a build that starts during the copy (about 60 ms, at most every
-// 20 s) waits for it. Other drivers keep the lock-free path: DKB_PCACHE_GATE=1 or 0 overrides the choice.
-// Not gated on purpose: gpl_link and the internal pipelines made with a null cache never touch the saved cache, so
-// they cannot race its copy.
+// 20 s) waits for it. Periodic autosave uses pcache_try_fetch_begin and skips the copy while any build is in flight so
+// an idle-priority prebuild or slow worker build cannot hold fetching=1 and block foreground draws (#587); shutdown
+// still uses the blocking pcache_fetch_begin after draining workers. Other drivers keep the lock-free path:
+// DKB_PCACHE_GATE=1 or 0 overrides the choice.
+// Not gated on purpose: gpl_link, shader-free vertex-input/fragment-output libraries, and the internal pipelines made
+// with a null cache never touch the saved cache, so they cannot race its copy.
 static struct { PlatMutex lock; PlatCond cv; int on, builds, fetching; } pcg = {.lock = PLAT_MUTEX_INIT, .cv = PLAT_COND_INIT, .on = -1};
 
 static int pcache_gate_on(void) {
     int on = __atomic_load_n(&pcg.on, __ATOMIC_ACQUIRE);
     if (on >= 0) return on;
-    const char *e = cfg_get("DKB_PCACHE_GATE");
+    plat_mutex_lock(&pcg.lock);
+    if ((on = __atomic_load_n(&pcg.on, __ATOMIC_RELAXED)) < 0) {
+        const char *e = cfg_get("DKB_PCACHE_GATE");
 #ifdef _WIN32
-    on = vk_ctx()->props.vendorID == 0x8086;
+        on = vk_ctx()->props.vendorID == 0x8086;
 #else
-    on = 0;
+        on = 0;
 #endif
-    if (e && *e) on = strcmp(e, "0") != 0;
-    if (on) rt_log("vk_pipeline: the pipeline cache is saved only while no pipeline is being built (%s)",
-                   e && *e ? "DKB_PCACHE_GATE" : "Intel's Windows driver");
-    __atomic_store_n(&pcg.on, on, __ATOMIC_RELEASE);
+        if (e && *e) on = strcmp(e, "0") != 0;
+        if (on) rt_log("vk_pipeline: the pipeline cache is saved only while no pipeline is being built (%s)",
+                       e && *e ? "DKB_PCACHE_GATE" : "Intel's Windows driver");
+        __atomic_store_n(&pcg.on, on, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&pcg.lock);
     return on;
 }
 
@@ -184,6 +191,18 @@ static void pcache_fetch_begin(void) {   // one fetch at a time: save_lock is he
     pcg.fetching = 1;   // new builds wait from here, so the count only falls
     while (pcg.builds) plat_cond_wait(&pcg.cv, &pcg.lock);
     plat_mutex_unlock(&pcg.lock);
+}
+
+static int pcache_try_fetch_begin(void) {   // autosave: skip the copy rather than stalling foreground builds behind background ones
+    if (!pcache_gate_on()) return 1;
+    plat_mutex_lock(&pcg.lock);
+    if (pcg.builds || pcg.fetching) {
+        plat_mutex_unlock(&pcg.lock);
+        return 0;
+    }
+    pcg.fetching = 1;
+    plat_mutex_unlock(&pcg.lock);
+    return 1;
 }
 
 static void pcache_fetch_end(void) {
@@ -2026,9 +2045,9 @@ static VkPipeline lib_create_in(int kind, const VkPipeState *s, const GKey *k, V
         ri.depthAttachmentFormat = (VkFormat)k->depth, ri.stencilAttachmentFormat = (VkFormat)k->stencil;
         pi.pColorBlendState = &cb, pi.pMultisampleState = &ms;
     }
-    if (cache == P.cache) pcache_build_begin();
+    if (cache && cache == P.cache) pcache_build_begin();
     if (vkCreateGraphicsPipelines(P.device, cache, 1, &pi, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
-    if (cache == P.cache) pcache_build_end();
+    if (cache && cache == P.cache) pcache_build_end();
 out:
     if (m) vkDestroyShaderModule(P.device, m, NULL);
     free(patched);
@@ -2036,7 +2055,9 @@ out:
 }
 
 static VkPipeline lib_create(int kind, const VkPipeState *s, const GKey *k, VkPipelineLayout lay, const void *key) {
-    return lib_create_in(kind, s, k, lay, key, P.cache);
+    // Vertex-input and fragment-output libraries carry no shaders, so they need not touch P.cache or wait on its gate.
+    VkPipelineCache cache = kind == LIB_VI || kind == LIB_FO ? VK_NULL_HANDLE : P.cache;
+    return lib_create_in(kind, s, k, lay, key, cache);
 }
 
 // The cached library for key. Caller holds P.lock. build 0: lookup only (VK_NULL_HANDLE and *miss when absent);
@@ -2854,7 +2875,7 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
         promote(p);
         // Only a one-shot draw (ONESHOT_WAIT_MS, seconds) steals: a full-screen draw's budget is a few ms, and a stolen
         // build cannot be cut short, so stealing there would turn the budget's skip into a whole cold build.
-        if (wait_ms >= 1000 && !P.gpl) job_steal(p);   // create_graphics counts its build as the render thread's pipeline time
+        if (wait_ms >= 1000 && (!P.gpl || s->gs)) job_steal(p);   // create_graphics counts its build as the render thread's pipeline time
         uint64_t p0 = wait_ms ? perf_begin() : 0;   // the wait counts as the render thread's pipeline time
         double now;
         while (p->building && !p->info.pipeline && wait_ms && (now = now_ms()) < end)
@@ -3073,9 +3094,9 @@ static VkPipeline compute_create_in(const GfxShader *cs, const Layout *l, VkPipe
                                       .flags = vk_pipeline_capture_flags(), .layout = l->layout};
     pin_subgroup32(&ci.stage, &rqc, code, words);
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (cache == P.cache) pcache_build_begin();
+    if (cache && cache == P.cache) pcache_build_begin();
     if (vkCreateComputePipelines(P.device, cache, 1, &ci, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
-    if (cache == P.cache) pcache_build_end();
+    if (cache && cache == P.cache) pcache_build_end();
     vkDestroyShaderModule(P.device, m, NULL);
     return pipe;
 }
@@ -3153,6 +3174,7 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
         Layout *l = compute_layout(cs, &B, &why);
         VkPipeline pipe = VK_NULL_HANDLE;
         if (!why) {
+            plat_mutex_unlock(&P.lock);
             uint64_t p0 = perf_begin(), t0 = qpc();
             pipe = compute_create(cs, l);
             perf_end(PERF_PIPE, p0);
@@ -3162,15 +3184,22 @@ VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info) {
                 rt_log("vk_pipeline: frame %llu: a compute pipeline took %.1f ms to build while the replay waited",
                        (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, ms);
             if (!pipe) why = "pipeline creation failed";
+            plat_mutex_lock(&P.lock);
+            if ((p = pipe_find(&k, sizeof k, h))) {   // lb_compute built it while P.lock was free
+                if (pipe) vkDestroyPipeline(P.device, pipe, NULL);
+                __atomic_fetch_add(&P.stats.hits, 1, __ATOMIC_RELAXED);
+            }
         }
-        if (why) {
-            P.stats.failures++;
-            rt_log("vk_pipeline: compute pipeline not built: %s", why);
-        } else {
-            P.stats.compute++;
-            LB.cs_draw++;
+        if (!p) {
+            if (why) {
+                P.stats.failures++;
+                rt_log("vk_pipeline: compute pipeline not built: %s", why);
+            } else {
+                P.stats.compute++;
+                LB.cs_draw++;
+            }
+            p = pipe_add(&k, sizeof k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
         }
-        p = pipe_add(&k, sizeof k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_COMPUTE, 0);
     }
     plat_mutex_unlock(&P.lock);
     if (!p) return VK_NULL_HANDLE;
@@ -3837,8 +3866,7 @@ void vk_pipeline_stats(VkPipeStats *s) {
 
 static PlatMutex save_lock = PLAT_MUTEX_INIT;   // one cache save at a time; shutdown takes it to destroy the cache
 
-void vk_pipeline_save(void) {
-    if (P.ready) keys_flush();
+static void pipeline_save_log(void) {
     if (P.ready && P.g.stolen_jobs)
         rt_log("vk_pipeline: %llu waiting draws built their pipeline themselves, ahead of the queued jobs",
                (unsigned long long)P.g.stolen_jobs);
@@ -3865,24 +3893,45 @@ void vk_pipeline_save(void) {
                    "compute pipelines built on the replay thread %llu", (unsigned long long)P.g.pre_used[LIB_PR],
                    (unsigned long long)P.g.pre_used[LIB_FS], (unsigned long long)LB.cs_draw);
     }
-    gfx_shader_record_flush(1);
-    if (!P.ready || !P.cache || !P.cache_path[0]) return;
+}
+
+static int pipeline_save(int try_only) {
+    if (P.ready) keys_flush();
+    if (!P.ready || !P.cache || !P.cache_path[0]) {
+        pipeline_save_log();
+        gfx_shader_record_flush(1);
+        return 1;
+    }
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
     // 60 ms on the 1.4.3 fight) stopped every pipeline lookup of the replay, a freeze at each 20 s autosave.
     plat_mutex_lock(&save_lock);
     if (!P.cache) {   // vk_pipeline_shutdown destroyed it
         plat_mutex_unlock(&save_lock);
-        return;
+        return 1;
+    }
+    if (try_only) {
+        if (!pcache_try_fetch_begin()) {
+            plat_mutex_unlock(&save_lock);
+            return 0;
+        }
+    } else {
+        pcache_fetch_begin();   // the copy only: builds go on during the file write
     }
     size_t size = 0;
     void *data = NULL;
-    pcache_fetch_begin();   // the copy only: builds go on during the file write
     int got = vkGetPipelineCacheData(P.device, P.cache, &size, NULL) == VK_SUCCESS && size && (data = malloc(size)) &&
               vkGetPipelineCacheData(P.device, P.cache, &size, data) == VK_SUCCESS;
     pcache_fetch_end();
     if (got && !plat_file_write_atomic(P.cache_path, data, size)) rt_log("vk_pipeline: cannot write %s", P.cache_path);
     free(data);
     plat_mutex_unlock(&save_lock);
+    pipeline_save_log();
+    gfx_shader_record_flush(1);
+    return 1;
+}
+
+void vk_pipeline_save(void) {
+    pipeline_save(0);
 }
 
 // The game never shuts the device down (boot.c and the window end the process), so the cache is saved while it
@@ -3897,8 +3946,8 @@ static void autosave_once(void) {
     VkPipeStats s;
     vk_pipeline_stats(&s);
     if (s.graphics + s.compute == last_n) return;
+    if (!pipeline_save(1)) return;   // a build is in flight under the cache gate; retry on the next tick
     last_n = s.graphics + s.compute, last_ms = now;
-    vk_pipeline_save();
 }
 
 // On its own thread: the save (vkGetPipelineCacheData and the file write, about 60 ms) and the key appends (a flush to
