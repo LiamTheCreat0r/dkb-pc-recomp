@@ -212,6 +212,10 @@
 # (docs/dkb-dlss.md): off (the default), on, view (the mask in red over the picture in grey, in place of the picture)
 # or ab (on in the B blocks of DKB_AB only). Takes effect at once.
 # reactive_mask = off
+# While FSR 3.1 upscales (upscaler = fsr3): AMD's RCAS sharpening of its picture before the game's HUD is drawn, 0 (off,
+# the default) to 100 (most). Applies on top of sharpness, which sharpens the finished frame when the window is larger
+# than it. Takes effect at once.
+# fsr3_sharpness = 0
 # How the finished picture is scaled to the window, with any upscaler (the menu's Window scaling filter row): fsr1 (the
 # default: AMD FSR 1 where the window is larger than the game's picture, as before, and nothing else), or linear,
 # catmull_rom or lanczos, which also sharpen with Sharpness at any window size and scale the game's own HDR picture
@@ -239,7 +243,9 @@
 # tex_uma_host = 1, tex_vram_pressure = 72, vram_headroom = 0, shadow_rate = 8, cubemap_rate = 6, replay_threads = 2).
 # A key you set here wins over it. Read at start.
 # preset = custom
-# auto chooses mip levels for the upscaled size with a temporal upscaler below full scene resolution. Restart to apply.
+# auto chooses mip levels for the upscaled size with a temporal upscaler below full scene resolution; amd is the rule of
+# AMD's FSR documentation, one stop sharper than auto (log2(render / display) - 1.0), applied with any temporal upscaler
+# as auto is. Restart to apply.
 # lod_bias = off
 # Sharpening of the finished picture, 0 (off) to 100, at any window size, the game resolution's size included, and on the
 # game's own HDR picture too. Takes effect at once.
