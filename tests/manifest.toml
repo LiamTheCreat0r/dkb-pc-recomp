@@ -572,6 +572,14 @@ area = "tools"
 cmd = ["{python}", "tests/cfg_settings_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "ui-text-langs"
+tier = 1
+area = "os"
+cmd = ["{python}", "tests/ui_text_langs_test.py", "--cc", "{cc}", "--out", "{out}"]
+needs = ["cc"]
+paths = ["runtime/ui_text.c", "runtime/ui_text.h"]
+
+[[test]]
 name = "codec-abi"
 tier = 1
 area = "audio"
