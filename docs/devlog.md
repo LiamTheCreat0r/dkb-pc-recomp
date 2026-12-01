@@ -11,8 +11,10 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
 - **Pacing wait on 4 logical processors** (aac22f9a). With the game held to 4 logical processors, the wait in
   `nvnWindowAcquireTexture` planned 15.5 ms and came back after 32: its last yield handed the core to a busy game
   thread for the rest of a quantum. The wait now spins its last 0.3 ms and runs above normal priority. Long waits in
-  35 s: 42 before, 1 after; 1% low 24-26 fps before, 26-27 after. The 34 ms frames that remain on the title screen
-  come from the game's whole-vsync steps.
+  35 s: 42 before, 1 after; 1% low 24-26 fps before, 26-27 after. About 18 frames of 34 ms remain on the title screen,
+  with the pacing wait normal and the main thread blocked on a guest wait; the real-time step (`DKB_REALTIME=1`) does
+  not change them (17 against 18), so their cause is still open. In play on 4 logical processors the real-time step
+  halves the frames over 25 ms (64 against 158 in 60 s).
 - **System memory** (3864ea94). The VMA headroom thread kept a spare 256 MiB block for each host-memory type in use as
   well, about 512 MiB of pinned system memory on an RTX 5060 Ti. It now does so only for device-local heaps: working
   set 5343 to 4826 MiB on a Groove Layer save, frame times unchanged.
