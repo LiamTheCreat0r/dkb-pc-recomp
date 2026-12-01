@@ -22,7 +22,8 @@
 // - else nothing is kept (VK_OBJMV_OTHER).
 // On two frame captures of the scene with Donkey Kong and Pauline, this rule and an offline rule checked against the
 // shaders' SPIR-V gave the same kind to 833,505 of the 833,506 draws that read the camera; the other was a program's
-// first draw.
+// first draw. (That was measured before the palette rule above: a draw that reads only a shared c4 of 0x1e0 bytes is
+// counted as skinned in mode 1 now, although skin_note refuses it from mode 2 on.)
 //
 // Pairing. A uniform block's address never repeats on the next frame (the game alternates between two copies), so the
 // key is what the vertex fetch draws: index buffer, index count (left out for indirect draws), base vertex, the
@@ -74,7 +75,7 @@
 int vk_objmv_on, vk_objmv_mode, vk_objmv_ab;
 
 // The blocks read here, by slot and size: nvn_api.h nvn_ubo_obj_binding flags the bindings of these (c3, c4 to c17 in
-// objmv_classify) so that the snapshot mirrors them, and changes with them.
+// objmv_classify, the c4 palettes too) so that the snapshot mirrors them, and changes with them.
 #define CAM_BLOCK 0x980u       // c3, the camera block (vk_dlss.c CAM_BLOCK)
 #define OBJ_BLOCK 0x100u       // a rigid mesh's or terrain chunk's own block
 #define ROWS 48u               // rows 0-2 of it: a 3x4 row-major matrix
@@ -285,8 +286,13 @@ void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info, const GfxSha
         if (bd->res && bd->stage == GFX_STAGE_VS && bd->kind == GFX_RES_UBO && bd->res->slot >= 0 && bd->res->slot < 32)
             ubo |= 1u << bd->res->slot;
     }
-    // A stage that reads the camera and c4 may skin (objmv_classify); the scan is published with PE_INFO
-    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && (ubo >> 3 & 1) && (ubo >> 4 & 1)) spv_scan(vs, &e->comp, &e->c4dyn);
+    // A stage that reads the camera and c4 may skin (objmv_classify). The scan goes into locals and is stored with
+    // ubo, ahead of PE_INFO that publishes it: another thread may have set PE_INFO for this entry already, and two
+    // threads that both scan store the same values.
+    uint64_t comp = 0;
+    uint32_t c4dyn = 0;
+    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && (ubo >> 3 & 1) && (ubo >> 4 & 1)) spv_scan(vs, &comp, &c4dyn);
+    e->comp = comp, e->c4dyn = c4dyn;
     e->ubo = ubo;
     __atomic_or_fetch(&e->state, PE_INFO, __ATOMIC_RELEASE);
     last = e;
@@ -301,7 +307,7 @@ void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info, const GfxSha
 #define BYTE_CHUNKS 64            // 16 MiB kept a frame
 #define FRAME_TARGETS 16          // depth targets whose draws a frame counts as it goes (TargetCount)
 #define TGI_NONE 0xffu            // Rec.tgi of a draw into a target past them
-#define KINDS (VK_OBJMV_UNKNOWN + 1)   // Rec.kind's values, VK_OBJMV_RIGID.. (0: none)
+#define KINDS (VK_OBJMV_SKINNED + 1)   // Rec.kind's values, VK_OBJMV_RIGID.. (0: none)
 #define SK_SHIFT 8
 #define SK_CHUNK (1u << SK_SHIFT)
 #define SK_CHUNKS 64              // 16,384 skinned layouts a frame (Frame.sc)
@@ -366,10 +372,11 @@ typedef struct {
 // A frame's draws into one depth target (Rec.target), counted as note finishes each draw and as vk_objmv_merged marks
 // it, so that frame_count adds up the targets instead of walking every record.
 // The bone rule's verdicts on skinned draws (skin_note), counted per frame in the summary
-enum { SK_TAKEN, SK_NOGEO, SK_NOINDEX, SK_LAYOUT, SK_WEIGHTS, SK_LOADS, SK_RANGE, SK_N };
+enum { SK_TAKEN, SK_NOGEO, SK_NOINDEX, SK_LAYOUT, SK_WEIGHTS, SK_LOADS, SK_RANGE, SK_FULL, SK_N };
 static const char *const sk_what[SK_N] = {"taken", "not drawable (as rigid draws)", "no integer attribute read",
                                           "index components not from x", "weights not where the rule expects them",
-                                          "palette reads not 12 per influence", "an attribute not bound per vertex"};
+                                          "palette reads not 12 per influence", "an attribute not bound per vertex",
+                                          "the frame's array of skinned draws full"};
 
 typedef struct {
     uint64_t target;
@@ -619,13 +626,13 @@ static void stats_log(const Stats *s, const char *what, uint64_t frames) {
     if (vk_objmv_mode < VK_OBJMV_MODE_VECTORS) return;
     const uint64_t *k = s->skin;
     rt_log("objmv: %s %llu frames, skinned draws into targets of the scene's size per frame, by the bone rule "
-           "(skin_note): %.1f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s; %.1f with a position stream at "
-           "another address than in the last frame (morph targets); %llu skinned draws (%.3f a frame) not paired with "
-           "the draw another draw of the frame had as its partner already (the shared-partner rule)",
+           "(skin_note): %.1f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s; %.1f with a position "
+           "stream at another address than in the last frame (morph targets); %llu skinned draws (%.3f a frame) not "
+           "paired with the draw another draw of the frame had as its partner already (the shared-partner rule)",
            what, (unsigned long long)frames, k[SK_TAKEN] / fn, sk_what[SK_TAKEN], k[SK_NOGEO] / fn, sk_what[SK_NOGEO],
            k[SK_NOINDEX] / fn, sk_what[SK_NOINDEX], k[SK_LAYOUT] / fn, sk_what[SK_LAYOUT], k[SK_WEIGHTS] / fn,
            sk_what[SK_WEIGHTS], k[SK_LOADS] / fn, sk_what[SK_LOADS], k[SK_RANGE] / fn, sk_what[SK_RANGE],
-           s->moving / fn, (unsigned long long)s->shared, s->shared / fn);
+           k[SK_FULL] / fn, sk_what[SK_FULL], s->moving / fn, (unsigned long long)s->shared, s->shared / fn);
 }
 
 // The last complete frame's depth targets (Rec.target: size and colour target count), its draws into each and how
@@ -1002,8 +1009,8 @@ static int skin_note(const VkExec *ex, const ProgEnt *pe, Frame *f, Rec *r) {
     if (verdict != SK_TAKEN) return verdict;
     VkObjmvSkin *d;
     if ((r->sk = skin_add(f, &d)) == VK_OBJMV_NONE) {
-        win.overflow++;   // (its verdict stays the rule's; the pass leaves it out)
-        return verdict;
+        win.overflow++;
+        return SK_FULL;
     }
     *d = s;
     g->nb = e->nb, g->ok = 1;

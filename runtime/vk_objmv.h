@@ -62,10 +62,11 @@ typedef struct {
 enum {   // VkObjmvDraw.kind (also in DKB_OBJMV_READ's files): where the vertex shader reads its object's transform from
          // (vk_objmv.c objmv_classify)
     VK_OBJMV_RIGID = 1,     // a 256-byte object block in c4, c5 or c6: rows 0-2 are its 3x4 world matrix
-    VK_OBJMV_SKINNED,       // a palette of 3x4 world-space bone matrices in c4, 48 bytes each
     VK_OBJMV_TERRAIN,       // a 256-byte object block in c7: rows 0-2 are its 3x4 world matrix
     VK_OBJMV_OTHER,         // reads the camera block, but neither a 256-byte object block nor a palette: nothing kept
     VK_OBJMV_UNKNOWN,       // the program's uniform slots are not known yet (its first draw): nothing kept
+    VK_OBJMV_SKINNED,       // a palette of 3x4 world-space bone matrices in c4, 48 bytes each (last, so that the kinds
+                            // above keep the numbers they had in DKB_OBJMV_READ's files before skinned draws)
 };
 enum {   // VkObjmvDraw.status: what the previous frame has for this draw
     VK_OBJMV_PAIRED = 1,    // the same object's transform: prev is filled

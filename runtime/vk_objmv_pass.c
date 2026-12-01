@@ -88,7 +88,7 @@
 #define HIST_N 128
 #define SUMMARY_FRAMES 1800
 
-typedef struct {   // the push constants of the shaders (objmv_vs.vert, objmv_skin.vert), 208 bytes
+typedef struct {   // the push constants of the shaders (objmv_vs.vert, objmv_skin.vert), 240 bytes
     float now[16], prev[16];   // object space -> clip space, GLSL column-major (skinned: world space, less the
                                // palette's origin, -> clip space)
     float a[4];                // jitter x, y; tolerance; NVN depth mode -w..w
@@ -97,8 +97,9 @@ typedef struct {   // the push constants of the shaders (objmv_vs.vert, objmv_sk
     float vp[4];               // viewport x, y, width, height
     uint32_t d[4];             // skinned: this frame's and last frame's palette (vec4 index into Up), influences | 256
                                // when the one influence has weight 1, bones in the palette
+    float on[4], op[4];        // skinned: this frame's and last frame's palette origin (xyz; w unused)
 } Push;
-_Static_assert(sizeof(Push) == 208, "objmv push constants");
+_Static_assert(sizeof(Push) == 240, "objmv push constants");
 
 static struct {
     int ok;                    // -1 not tried, 0 failed (logged), 1 ready
@@ -973,6 +974,7 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
                 it->pc.d[1] = up_palette(u, it->mprev, it->psize, op);
                 vp_at(t->vp, on, it->pc.now);
                 vp_at(prev_vp, op, it->pc.prev);
+                for (int j = 0; j < 3; j++) it->pc.on[j] = (float)on[j], it->pc.op[j] = (float)op[j];
                 W.sk_stream += it->pstream;
                 W.sk_drawn++, W.sk_moved += it->moved;
                 if (it->g->op != OP_DRAW_IDX_IND) W.sk_verts += (uint64_t)it->g->count;
@@ -987,7 +989,7 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
         if (u) {
             vmaFlushAllocation(vk_ctx()->vma, u->a, 0, u->used);
             W.up_bytes += u->used;
-            u->busy = 1;
+            __atomic_store_n(&u->busy, 1, __ATOMIC_RELAXED);   // up_done's release store publishes
             vk_completion_add(vk_objmv_fence(), up_done, u);
         }
     }
