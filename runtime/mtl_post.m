@@ -1,7 +1,8 @@
 // The present's picture passes on the Metal back end (DKB_GPU=metal), the counterparts of the Vulkan present's
 // (vk_present.c present_image): colour adjustment (vk_color.c, DKB_COLOR_*), the window scaling filter (vk_fsr.c:
-// AMD FSR 1 or the scaling pass, window_filter and DKB_SHARPNESS through window_filter.h wf_plan) and SMAA
-// (vk_smaa.c, DKB_SMAA), in that order, on the crop of the game's picture. They run the same shaders: the SPIR-V the
+// AMD FSR 1 or the scaling pass, window_filter and DKB_SHARPNESS through window_filter.h wf_plan), SMAA
+// (vk_smaa.c, DKB_SMAA) and the CRT filters (vk_crt.c, DKB_CRT_FILTER and DKB_CRT_LINES), in that order, on the crop
+// of the game's picture. They run the same shaders: the SPIR-V the
 // build compiles from runtime/shaders/*.comp goes through SPIRV-Cross to Metal shading language here, with descriptor
 // binding n at texture, sampler and buffer index n and the push constants at buffer PUSH. Each pass reads one texture
 // and writes another (RGBA16F, RGBA8 for SMAA's edges and weights); mtl_present.m then draws the last one into the
@@ -19,6 +20,10 @@
 
 #include "cfg.h"
 #include "color_grade_spv.h"
+#include "crt_downsample_spv.h"
+#include "crt_hyllian_spv.h"
+#include "crt_lottes_spv.h"
+#include "crt_zfast_spv.h"
 #include "fsr_easu_spv.h"
 #include "fsr_rcas_spv.h"
 #include "host.h"
@@ -46,7 +51,7 @@ typedef struct {
 } Kern;
 
 enum { K_GRADE, K_EASU, K_RCAS, K_WIN, K_EDGES_LOW, K_EDGES_MEDIUM, K_EDGES_HIGH, K_WEIGHTS_LOW, K_WEIGHTS_MEDIUM,
-       K_WEIGHTS_HIGH, K_BLEND, K_N };
+       K_WEIGHTS_HIGH, K_BLEND, K_CRT_DOWN, K_CRT_LOTTES, K_CRT_HYLLIAN, K_CRT_ZFAST, K_N };
 static const struct { const uint32_t *spv; size_t bytes; const char *name; } kSrc[K_N] = {
     {color_grade_spv, sizeof color_grade_spv, "colour adjustment"},
     {fsr_easu_spv, sizeof fsr_easu_spv, "FSR 1 EASU"},
@@ -59,9 +64,13 @@ static const struct { const uint32_t *spv; size_t bytes; const char *name; } kSr
     {smaa_weights_medium_spv, sizeof smaa_weights_medium_spv, "SMAA weights (medium)"},
     {smaa_weights_high_spv, sizeof smaa_weights_high_spv, "SMAA weights (high)"},
     {smaa_blend_spv, sizeof smaa_blend_spv, "SMAA blend"},
+    {crt_downsample_spv, sizeof crt_downsample_spv, "CRT raster"},
+    {crt_lottes_spv, sizeof crt_lottes_spv, "CRT Lottes"},
+    {crt_hyllian_spv, sizeof crt_hyllian_spv, "CRT Hyllian"},
+    {crt_zfast_spv, sizeof crt_zfast_spv, "CRT zfast"},
 };
 
-enum { T_GRADE, T_SCALE0, T_SCALE1, T_SMAA_COLOR, T_EDGES, T_WEIGHTS, T_RESULT, T_N };
+enum { T_GRADE, T_SCALE0, T_SCALE1, T_EDGES, T_WEIGHTS, T_RESULT, T_RASTER, T_CRT, T_N };
 
 static struct {
     Kern k[K_N];
@@ -70,7 +79,7 @@ static struct {
     id<MTLBuffer> push;                 // SLOTS x K_N x PUSH_BYTES
     id<MTLTexture> t[T_N], area, search;
     NSMutableArray *old[SLOTS];         // textures replaced while a slot's present may still read them
-    int ok, tried, logged_scale, logged_smaa;
+    int ok, tried, logged_scale, logged_smaa, logged_crt;
 } P;
 
 static void sc_error(void *ud, const char *msg) { snprintf((char *)ud, 256, "%s", msg); }
@@ -210,6 +219,12 @@ static void run(id<MTL4ComputeCommandEncoder> c, int slot, int i, id<MTLTexture>
                visibilityOptions:MTL4VisibilityOptionDevice];
 }
 
+// DKB_CRT_FILTER: 0 off, 1 Lottes aperture grille, 2 Lottes TV, 3 Hyllian, 4 zfast (vk_crt.c parse_mode)
+static int crt_mode(void) {
+    const char *s = cfg_value("DKB_CRT_FILTER");
+    return !strcmp(s, "lottes_grille") ? 1 : !strcmp(s, "lottes_tv") ? 2 : !strcmp(s, "hyllian") ? 3 : !strcmp(s, "zfast") ? 4 : 0;
+}
+
 static int smaa_quality(void) {
     const char *q = cfg_value("DKB_SMAA");
     return !strcmp(q, "low") ? 0 : !strcmp(q, "medium") ? 1 : !strcmp(q, "high") ? 2 : -1;
@@ -226,8 +241,8 @@ id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture
     int grade = adj[0] != 0.0f || adj[1] != 1.0f || adj[2] != 1.0f || adj[3] != 1.0f;
     int filter = wf_resolve(cfg_value("DKB_WINDOW_FILTER"), cfg_is_set("DKB_WINDOW_FILTER"), cfg_value("DKB_UPSCALER"));
     WfPlan plan = wf_plan(filter, cfg_int("DKB_SHARPNESS"), 0, cw, ch, dw, dh);
-    int smaa = smaa_quality();
-    if (!src || cw <= 0 || ch <= 0 || dw <= 0 || dh <= 0 || (!grade && !plan.fsr1 && !plan.pass && smaa < 0)) {
+    int smaa = smaa_quality(), crt = crt_mode();
+    if (!src || cw <= 0 || ch <= 0 || dw <= 0 || dh <= 0 || (!grade && !plan.fsr1 && !plan.pass && smaa < 0 && !crt)) {
         if (P.tried) drop_targets(slot);
         return src;
     }
@@ -236,13 +251,14 @@ id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture
     if (plan.fsr1 && (!kern(K_EASU) || !kern(K_RCAS))) plan.fsr1 = 0;
     if (plan.pass && !kern(K_WIN)) plan.pass = 0;
     if (smaa >= 0 && (!kern(K_EDGES_LOW + smaa) || !kern(K_WEIGHTS_LOW + smaa) || !kern(K_BLEND))) smaa = -1;
-    if (smaa >= 0 && !kern(K_WIN)) smaa = -1;   // SMAA works on the picture at the window's size
+    if (crt && (!kern(K_CRT_DOWN) || !kern(crt <= 2 ? K_CRT_LOTTES : crt == 3 ? K_CRT_HYLLIAN : K_CRT_ZFAST))) crt = 0;
+    if ((smaa >= 0 || crt) && !kern(K_WIN)) smaa = -1, crt = 0;   // both work on the picture at the window's size
     if (smaa >= 0 && !P.area) {
         P.area = lookup(MTLPixelFormatRG8Unorm, AREATEX_WIDTH, AREATEX_HEIGHT, AREATEX_PITCH, areaTexBytes);
         P.search = lookup(MTLPixelFormatR8Unorm, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, SEARCHTEX_PITCH, searchTexBytes);
     }
     if (smaa >= 0 && (!P.area || !P.search)) smaa = -1;
-    if (!grade && !plan.fsr1 && !plan.pass && smaa < 0) return src;
+    if (!grade && !plan.fsr1 && !plan.pass && smaa < 0 && !crt) return src;
 
     id<MTL4ComputeCommandEncoder> c = [cb computeCommandEncoder];
     // after every earlier submission of the queue: the game's picture, and the previous present's reads
@@ -274,7 +290,7 @@ id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture
             }
             r[0] = r[1] = 0, r[2] = dw, r[3] = dh, result = 2;
         }
-    } else if (plan.pass || smaa >= 0) {   // win_scale.comp (SMAA alone: its linear filter, no sharpening, the blit's)
+    } else if (plan.pass || smaa >= 0 || crt) {   // win_scale.comp (SMAA or CRT alone: its linear filter, the blit's)
         id<MTLTexture> a = target(slot, T_SCALE0, dw, dh, RGBA16F);
         if (a) {
             struct { int32_t crop[4]; int32_t mode; float sharp; int32_t pad[2]; } pc = {
@@ -300,6 +316,28 @@ id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture
             if (!P.logged_smaa) {
                 P.logged_smaa = 1;
                 rt_log("mtl: SMAA active on the %dx%d picture (%s)", dw, dh, cfg_value("DKB_SMAA"));
+            }
+        }
+    }
+    if (crt && r[2] == dw && r[3] == dh) {   // vk_crt.c: the picture reduced to the tube's raster, then the filter
+        int lines = cfg_int("DKB_CRT_LINES");
+        lines = lines == 480 || lines == 720 ? lines : 240;
+        int cap = dh / 2 > 1 ? dh / 2 : 1, rh = lines < cap ? lines : cap;   // vk_crt.c raster_size
+        int rw = (int)(((int64_t)dw * rh + dh / 2) / dh);
+        if (rw < 1) rw = 1;
+        id<MTLTexture> ras = target(slot, T_RASTER, rw, rh, RGBA8), out = target(slot, T_CRT, dw, dh, RGBA8);
+        if (ras && out) {
+            run(c, slot, K_CRT_DOWN, &cur, &P.point, 1, 1, ras, (const uint8_t[4]){0}, 4, rw, rh, 8);
+            struct { float source[4], output[4]; uint32_t style; } pc = {
+                {(float)rw, (float)rh, 1.0f / (float)rw, 1.0f / (float)rh},
+                {(float)dw, (float)dh, 1.0f / (float)dw, 1.0f / (float)dh}, (uint32_t)crt};
+            run(c, slot, crt <= 2 ? K_CRT_LOTTES : crt == 3 ? K_CRT_HYLLIAN : K_CRT_ZFAST, &ras,
+                crt == 4 ? &P.linear : &P.point, 1, 1, out, &pc, sizeof pc, dw, dh, 8);
+            cur = out;
+            if (P.logged_crt != crt * 10000 + rh) {
+                P.logged_crt = crt * 10000 + rh;
+                static const char *const names[] = {"", "crt-lottes-aperture", "crt-lottes-tv", "crt-hyllian", "crt-zfast"};
+                rt_log("mtl: CRT %s: %dx%d virtual raster, %dx%d output", names[crt], rw, rh, dw, dh);
             }
         }
     }
