@@ -39,7 +39,7 @@ menu), less ghosting with temporal upscalers through the FSR 3.1 reactive mask a
 opt-in: `reactive_mask = on`, `objmv = 2`, which now covers characters too; #594, #598, #599, #603, #604),
 separate base, update and DLC `.nup` files in setup (#583), steadier pacing on 4-thread CPUs and about 0.5 GB less
 system memory on discrete GPUs. Opt-in sharpening for FSR 3.1 and AMD's mip bias: `fsr3_sharpness`, `lod_bias =
-amd` (#607).
+amd` (#607). Setup handles `.nx` archives fully (#608, #611, #612), and RenHDrum is at v0.7.0 (#610).
 
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).
