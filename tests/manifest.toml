@@ -263,6 +263,14 @@ area = "gfx"
 cmd = ["{python}", "tests/vk_memory_inspect_test.py", "--cc", "{cc}", "--deps", "{deps}"]
 
 [[test]]
+name = "shadow-blocked-union"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/shadow_blocked_union_test.py", "--cc", "{cc}", "--out", "{out}"]
+needs = ["cc"]
+paths = ["runtime/vk_memory.c", "tests/shadow_blocked_union_test.py"]
+
+[[test]]
 name = "staged-blocked"
 tier = 1
 area = "gfx"
