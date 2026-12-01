@@ -339,6 +339,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RENHDRUM_DESC] = "Plays the game's HD vibration through RenHDrum on DualSense, Switch Pro and Xbox controllers. Automatic uses renhdrum.dll when it sits next to dkb.exe (setup downloads it); Off never loads it, for example if a third-party Switch Pro pad misbehaves. Applies at the next start.",
     [UI_MENU_SWITCH2] = "Switch 2 controllers (Bluetooth)",
     [UI_MENU_SWITCH2_DESC] = "Joy-Con 2 and Pro Controller 2 over Bluetooth, with HD rumble. To pair one, hold its Sync button with the game open; after that any button reconnects it. Over USB they work without this setting. Applies at the next start.",
+    [UI_MENU_PAD_LIBUSB] = "Switch 2 controllers (USB / libusb)",
+    [UI_MENU_PAD_LIBUSB_DESC] = "Controls SDL's libusb backend, which wakes Switch 2 controllers and Nintendo GameCube adapters over USB without Steam. Automatic enables it on Windows only when one is already connected at startup, avoiding freezes with some XInput controllers; On keeps it enabled for hot-plugging; Off never loads libusb. Applies at the next start.",
     [UI_MENU_PAD_LAYOUT] = "Button Layout",
     [UI_MENU_PAD_LAYOUT_DESC] = "Choose the physical face-button layout. Automatic uses the Switch layout when the right "
                                 "button is labelled A and swaps A/B and X/Y otherwise.\n\n"
@@ -826,6 +828,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_RENHDRUM_DESC] = "Передаёт HD-вибрацию игры через RenHDrum на контроллеры DualSense, Switch Pro и Xbox. «Авто» использует renhdrum.dll, если он лежит рядом с dkb.exe (установщик его скачивает); «Выкл» никогда его не загружает, например если сторонний Switch Pro работает неправильно. Применяется после перезапуска.",
     [UI_MENU_SWITCH2] = "Контроллеры Switch 2 (Bluetooth)",
     [UI_MENU_SWITCH2_DESC] = "Joy-Con 2 и Pro Controller 2 по Bluetooth, с HD-вибрацией. Чтобы подключить, удерживайте кнопку Sync при запущенной игре; потом любая кнопка подключает его снова. По USB они работают и без этой настройки. Применяется после перезапуска.",
+    [UI_MENU_PAD_LIBUSB] = "Контроллеры Switch 2 (USB / libusb)",
+    [UI_MENU_PAD_LIBUSB_DESC] = "Управляет бэкендом libusb в SDL, который запускает контроллеры Switch 2 и адаптер GameCube по USB без Steam. «Авто» включает его в Windows только если такой контроллер уже подключён при запуске, чтобы избежать зависаний с некоторыми XInput-геймпадами; «Вкл» держит его включённым для горячего подключения; «Выкл» не загружает libusb. Применяется после перезапуска.",
     [UI_MENU_PAD_DEVICE_AUTO_FMT] = "Авто: %s",
     [UI_MENU_PAD_LAYOUT] = "Раскладка кнопок",
     [UI_MENU_PAD_LAYOUT_DESC] = "Выберите расположение кнопок. Автоматический режим выбирает раскладку Switch, "
@@ -1344,6 +1348,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SWITCH2] = "Switch 2 手柄（蓝牙）",
     [UI_MENU_SWITCH2_DESC] = "通过蓝牙连接 Joy-Con 2 和 Pro Controller 2，支持 HD 振动。配对时请在游戏运行时按住手柄的 Sync 键；之后按任意键即可重新连接。通过 USB 连接时无需此设置。"
         "下次启动生效。",
+    [UI_MENU_PAD_LIBUSB] = "Switch 2 手柄（USB / libusb）",
+    [UI_MENU_PAD_LIBUSB_DESC] = "控制 SDL 的 libusb 后端，用于在无 Steam 时通过 USB 唤醒 Switch 2 手柄和 Nintendo GameCube 适配器。“自动”在 Windows 上仅当启动时已连接此类手柄才启用，避免部分 XInput 手柄卡死；“开”始终启用以支持热插拔；“关”从不加载 libusb。下次启动生效。",
     [UI_MENU_PAD_LAYOUT] = "按键布局",
     [UI_MENU_PAD_LAYOUT_DESC] = "自动会为 Nintendo 风格手柄选 Nintendo，其余选 Xbox。\nNintendo 用右侧按键作 A。\nXbox 用下方按键作 A。\nXbox 提示沿用 Nintendo 位置、Xbox "
         "标签。\n\n你重新映射过的按键仍显示游戏原始的提示。",

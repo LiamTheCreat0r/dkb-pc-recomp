@@ -404,6 +404,11 @@
 # open to pair it with this PC; after that any button reconnects it. Do not pair it in the system's Bluetooth settings.
 # Over USB they work through SDL without this. Takes effect at the next start. docs/controls.md, "Switch 2 controllers".
 # switch2 = 0
+# SDL HIDAPI libusb backend (Windows ships libusb-1.0.dll to wake Switch 2 controllers and Nintendo GameCube adapters
+# over USB without Steam, #496): auto (default) enables it on Windows only when one is already connected at start so
+# libusb enumeration cannot hang XInput controllers such as the 8BitDo Pro 2 (#627); on always enables it (needed to
+# hot-plug a Switch 2 USB controller after the game starts); off never loads libusb. Takes effect at the next start.
+# pad_libusb = auto
 # Two-player mode (Bananza: Pause > Co-op mode > Share controllers, player 2 is Pauline): a second gamepad is player 2
 # while one is connected, and it no longer takes player 1 over when it is plugged in. 0 keeps one controller.
 # coop = 1

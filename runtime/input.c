@@ -16,6 +16,7 @@
 #include "cfg.h"
 #include "host.h"
 #include "input.h"
+#include "input_libusb.h"
 #include "input_map.h"
 #include "input_script.h"
 #include "input_wsys.h"
@@ -26,6 +27,8 @@
 #include "switch_rumble.h"
 #include "switch2.h"
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "third_party/renhdrum/renhdrum_recomp_bridge.h"
 #endif
 
@@ -33,6 +36,8 @@ enum { STICK_MAX = 32767, STICK_DIR = 16384, TRIGGER_ON = 16384, RESCAN_MS = 100
 
 static PlatMutex lock = PLAT_MUTEX_INIT;
 static int state;                    // 0 not started, 1 running, -1 disabled or SDL failed
+static int hidapi_libusb_on = 1;     // whether SDL_HINT_HIDAPI_LIBUSB was left enabled for the session
+static int hidapi_libusb_logged;     // log the session's libusb decision once
 static int hd_sent, hd_failed;   // under lock: HD packets went out; a disconnect followed them (#363)
 static SDL_Gamepad *pad;
 static volatile int32_t hd_loaded;   // renhdrum.dll loaded and its version accepted (RenHDrum, Windows only)
@@ -745,6 +750,9 @@ static void scan_pads(void) {
     rt_log("input: gamepad \"%s\" %04x:%04x%s (%s, %s, east button %s)", SDL_GetGamepadName(pad), rv, rp,
            steam_virtual(pad) ? " Steam Input" : "", pad_rumble ? "rumble" : "no rumble",
            motion ? "gyro and accelerometer" : "no motion sensors", pad_east_a ? "labelled A" : "not labelled A");
+    if (switch2 && !hidapi_libusb_on && !SDL_IsJoystickVirtual(SDL_GetGamepadID(pad)))
+        rt_log("input: Switch 2 controller %04x:%04x connected over USB while SDL libusb is off; "
+               "plug it in before starting the game or set pad_libusb = on (F1 > Controls)", vid, pid);
 }
 
 // Under lock: the layout of the open gamepad, picked again when a setting or the gamepad changed; logs each change.
@@ -814,11 +822,85 @@ static void test_pad_attach(void) {
     rt_log("input: test gamepad attached, sticks at %d,%d %d,%d", v[0], v[1], v[2], v[3]);
 }
 
+#ifdef _WIN32
+// Query Windows' PnP device tree for currently connected USB devices without opening any device or sending any
+// DeviceIoControl (unlike libusb_get_device_list, which can deadlock on XInput controllers such as the 8BitDo Pro 2,
+// #627). cfgmgr32.dll is loaded at run time so the executable gains no extra import library.
+static int win_usb_needs_libusb(uint16_t *vid, uint16_t *pid) {
+    typedef unsigned long (WINAPI *SizeFn)(unsigned long *, const wchar_t *, unsigned long);
+    typedef unsigned long (WINAPI *ListFn)(const wchar_t *, wchar_t *, unsigned long, unsigned long);
+    enum { CR_OK = 0, CR_BUF_SMALL = 0x1A, FILTER_ENUM = 0x00000001, FILTER_PRESENT = 0x00000100 };
+    _Static_assert(sizeof(wchar_t) == sizeof(uint16_t), "Windows wchar_t is 16-bit");
+    HMODULE mod = LoadLibraryA("cfgmgr32.dll");
+    if (!mod) return 0;
+    SizeFn get_size = (SizeFn)(void *)GetProcAddress(mod, "CM_Get_Device_ID_List_SizeW");
+    ListFn get_list = (ListFn)(void *)GetProcAddress(mod, "CM_Get_Device_ID_ListW");
+    int found = 0;
+    if (get_size && get_list) {
+        unsigned long flags = FILTER_ENUM | FILTER_PRESENT;
+        for (int tries = 0; tries < 4; tries++) {
+            unsigned long len = 0;
+            if (get_size(&len, L"USB", flags) != CR_OK || len < 2) break;
+            wchar_t *buf = calloc((size_t)len + 2, sizeof *buf);
+            if (!buf) break;
+            unsigned long r = get_list(L"USB", buf, len, flags);
+            if (r == CR_OK) {
+                found = input_libusb_scan_id_list_u16((const uint16_t *)buf, vid, pid);
+                free(buf);
+                break;
+            }
+            free(buf);
+            if (r != CR_BUF_SMALL) break;
+        }
+    }
+    FreeLibrary(mod);
+    return found;
+}
+#endif
+
+// Before SDL_Init(SDL_INIT_GAMEPAD): decide whether SDL's HIDAPI layer may load libusb-1.0.dll (#627).
+// SDL's LIBUSB_hid_enumerate calls libusb_get_device_list across every USB device before applying its whitelist,
+// which can hang on Windows with XInput controllers such as the 8BitDo Pro 2. On Windows, auto enables libusb only
+// when a controller that needs it (Switch 2 USB or Nintendo GameCube adapter) is already connected at start.
+static void hidapi_libusb_configure(void) {
+    const char *env = getenv("SDL_HIDAPI_LIBUSB");
+    if (env && *env) {
+        hidapi_libusb_on = SDL_GetHintBoolean(SDL_HINT_HIDAPI_LIBUSB, true) ? 1 : 0;
+        if (!hidapi_libusb_logged) {
+            hidapi_libusb_logged = 1;
+            rt_log("input: SDL libusb %s (SDL_HIDAPI_LIBUSB=%s)", hidapi_libusb_on ? "on" : "off", env);
+        }
+        return;
+    }
+    const char *set = cfg_value("DKB_PAD_LIBUSB");
+    uint16_t vid = 0, pid = 0;
+    int has_usb = 0;
+#ifdef _WIN32
+    int is_win = 1;
+    if (strcmp(set, "off") && strcmp(set, "0") && strcmp(set, "on") && strcmp(set, "1"))
+        has_usb = win_usb_needs_libusb(&vid, &pid);
+#else
+    int is_win = 0;
+#endif
+    hidapi_libusb_on = input_libusb_decide(set, has_usb, is_win);
+    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, hidapi_libusb_on ? "1" : "0");
+    if (!hidapi_libusb_logged) {
+        hidapi_libusb_logged = 1;
+        if (is_win && has_usb && hidapi_libusb_on)
+            rt_log("input: SDL libusb on for USB device %04x:%04x (pad_libusb = %s)", vid, pid, set);
+        else if (is_win && !hidapi_libusb_on && strcmp(set, "off") && strcmp(set, "0"))
+            rt_log("input: SDL libusb off (no Switch 2 controller or GameCube adapter on USB at start; pad_libusb = %s)", set);
+        else
+            rt_log("input: SDL libusb %s (pad_libusb = %s)", hidapi_libusb_on ? "on" : "off", set);
+    }
+}
+
 static void start(void) {
     binds_refresh();
     const char *e = cfg_get("DKB_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (DKB_INPUT=none)"); return; }
     steam_reveal();
+    hidapi_libusb_configure();
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
 #ifdef _WIN32
@@ -1162,6 +1244,15 @@ int input_pad_layout(void) {
 int input_sony_pad_present(void) {
     const char *e = cfg_get("DKB_INPUT");
     if (e && !strcmp(e, "none")) return 0;
+#ifdef _WIN32
+    // PlayStation controllers never use libusb; keep it off during the start-up prompt probe so a USB pad that
+    // hangs libusb_get_device_list (#627) cannot freeze boot. SDL_QuitSubSystem below tears down HIDAPI before
+    // start() configures the session's pad_libusb setting.
+    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
+#else
+    // On Linux the subsystem stays initialised for start(), so configure the session setting now.
+    hidapi_libusb_configure();
+#endif
     // SDL_Init counts its callers, so start() initialising the subsystem again later is harmless.
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         rt_log("input: PlayStation prompts: SDL gamepad init failed (%s)", SDL_GetError());
