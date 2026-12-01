@@ -24,6 +24,13 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
   when two pools share a page (#613, Linux shadow path); skinned objmv history stays paired with the right draw
   (#614); the flight viewer works on trimmed captures (#615). #609 (RecompLauncher update and DLC inputs) waits for
   the oldest launcher version that drops empty optional arguments.
+- **The shadow write-back's feedback loop** (#570, #591, e8f2f08b). A player's save on an island of about 8,500 draws a
+  frame ran at 30-40 fps on RADV, with command recording at 15-18 ms where this PC (same Ryzen 7 5700X) took 8.4. Forcing
+  shadow storage on Windows (`DKB_SHADOW=1`) reproduced it: 44 fps. The fence write-back copied about 20 MiB a frame of
+  GPU storage writes, noted over whole bindings, and 94% of those bytes were already in guest memory. Copying them marked
+  the pages written, so the next shadow sync compared them and the VRAM mirrors uploaded them again (23 MiB a frame).
+  `vk_gpu_written_many` now compares each 4 KiB piece first: 60 fps, 1.0 MiB written back and 3.7 MiB of mirror upload a
+  frame, and `DKB_MEMORY=verify` clean over 26 million pages. Not yet measured on RADV.
 - **oshoubber's next batch** (#609, #623 to #626): RecompLauncher passes the update and DLC as named inputs, and
   beta.68 or newer avoids the old five-minute build timeout (#609); the RenHDrum docs match the 0.7.0 bridge (#623); one
   `pidx_alone` check replaces five copies of the pool isolation test (#624); a draw that jumps back to its previous pose
