@@ -748,7 +748,9 @@ static id<MTLSamplerState> sampler_for(const samp_par *p) {
         d.lodMinClamp = p->lod_min;
         d.lodMaxClamp = p->lod_max > 1000 ? FLT_MAX : p->lod_max;
         if (d.lodMaxClamp < d.lodMinClamp) d.lodMaxClamp = d.lodMinClamp;
-        if (p->lod_bias != 0) LOG_ONCE("mtl: sampler LOD bias %g is not applied (Metal samplers have none)", p->lod_bias);
+        // the sampler's LOD bias (macOS 26's lodBias, S4.6 in [-16, 15.999]): without it the game's +0.65 sampled
+        // sharper levels than Maxwell and Vulkan do, more texels per pixel in the scene passes
+        d.lodBias = p->lod_bias < -16.0f ? -16.0f : p->lod_bias > 15.99f ? 15.99f : p->lod_bias;
         d.maxAnisotropy = p->aniso > 1 ? (NSUInteger)fminf(p->aniso, 16) : 1;
         if (p->cmp_mode) d.compareFunction = p->cmp_func >= 1 && p->cmp_func <= 8 ? (MTLCompareFunction)(p->cmp_func - 1)
                                                                                     : MTLCompareFunctionAlways;
