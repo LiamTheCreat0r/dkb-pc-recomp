@@ -1,7 +1,8 @@
 """Check the settings table (runtime/cfg.c) and, with --exe, every accepted value through the real dkb.exe.
 
 Static: every metas[] key is in known[] and sections[], every default satisfies its own accepts list or range, no
-duplicates, every key the menu uses has a row, and documented DKB_ names exist in known[] (warnings only).
+duplicates, every key the menu uses has a row, every opt_choice row of the menu has one name per value of its row, and
+documented DKB_ names exist in known[] (warnings only).
 Runtime (--exe): a scratch copy of the exe and its DLLs loads a dkb.ini through `dkb.exe --probe-cfg` with
 DKB_PROBE_CFG_INI set; the probe prints "key = value" for every row. Run i sets each key to its i-th accepted value
 (all keys in one ini), so the whole table takes about twenty launches.
@@ -37,6 +38,17 @@ def parse():
 
 
 KNOWN, SECTIONS, METAS = parse()
+
+# opt_choice rows that offer fewer choices than their setting has values, on purpose. Setting -> the build ('' for
+# every build, else the preprocessor line opening the branch that sets the row's const int n), the exact count of
+# names, n and choices, and why. A row whose numbers differ from its entry fails, and so does an entry no row matches:
+# a value added to one of these settings, or the row fixed, makes someone look at it again.
+MENU_SHORT_ROWS = {
+    'PRESET': ('', 7, 7, 8, 'lowspec is not offered in the menu (docs/dkb-testing.md); it is last in the values so the '
+                            '7 names keep matching the first 7'),
+    'FRAME_GEN_BY': ('#else', 3, 2, 3, 'off Windows the dlss choice is hidden: NVIDIA DLSS Frame Generation runs only '
+                                       'through D3D12 (vk_dlssg.cpp); the _WIN32 branch offers all 3'),
+}
 
 
 def accepts(values, v):
@@ -91,6 +103,53 @@ class Static(unittest.TestCase):
         rows = {m[0] for m in METAS}
         # BIND_* rows are the remapping page's, edited through binds_page.cpp, not metas[]
         self.assertEqual(sorted(k for k in used if k not in rows and not k.startswith('BIND_')), [])
+
+    def test_menu_choices_match_values(self):
+        """Every opt_choice row names each value of its setting: #621's mip bias row had 2 names for the 3 values of
+        LOD_BIAS, so amd could be set only in dkb.ini and the row showed it as the raw value."""
+        # opt_choice (runtime/ui/option_rows.cpp) builds the choices from the key's metas[] row: an empty value first
+        # when the default is empty (the automatic choice), then the values list in order. It shows names[i] for
+        # choice i and offers only the first n. So the names count must equal n and n the number of choices, unless
+        # MENU_SHORT_ROWS allows the row's exact numbers. names[] is the nearest static UiTextId array of that name
+        # before the call in the same function; n is a number or a const int set in that function, each definition
+        # checked on its own (each #if branch is a build) and named by the preprocessor line opening its branch.
+        metas = {k: (d, v) for k, d, v, _ in METAS}
+        rows, matched, bad = 0, set(), []
+        for f in sorted((ROOT/'runtime/ui').glob('*.cpp')):
+            src = f.read_text(encoding='utf-8')
+            for m in re.finditer(r'\bopt_choice\(\s*"DKB_([A-Z0-9_]+)",\s*\w+,\s*(\w+),\s*(\w+)\s*,', src):
+                key, names, n = m.groups()
+                where = f'{f.name}:{src.count(chr(10), 0, m.start()) + 1} {key}'
+                body = src[src.rfind('\n}', 0, m.start()) + 1:m.start()]   # the calling function up to the call
+                arrays = re.findall(r'static const UiTextId ' + names + r'\[\] = \{([^}]*)\}', body)
+                if n.isdigit():
+                    ns = [('', int(n))]
+                else:
+                    ns = []
+                    for d in re.finditer(r'const int ' + n + r' = (\d+);', body):
+                        branch = re.findall(r'^[ \t]*(#[ \t]*(?:if|ifdef|ifndef|elif|else|endif)\b.*)$',
+                                            body[:d.start()], re.M)
+                        ns.append(('' if not branch or 'endif' in branch[-1] else branch[-1].strip(),
+                                   int(d.group(1))))
+                if not arrays or not ns or key not in metas:
+                    bad.append(f'{where}: names[] {names}, n {n} or the metas[] row not found')
+                    continue
+                rows += 1
+                count = len(re.findall(r'\bUI_[A-Z0-9_]+', arrays[-1]))
+                d, v = metas[key]
+                choices = (not d) + len(v.split('|')) if v and '..' not in v else 0
+                for build, k in ns:
+                    got = (build, count, k, choices)
+                    if count == k == choices:
+                        continue
+                    if k <= choices and MENU_SHORT_ROWS.get(key, ())[:4] == got:
+                        matched.add(key)
+                        continue
+                    bad.append(f'{where}{" (" + build + ")" if build else ""}: {count} names, n = {k}, {choices} '
+                               f'choices ({"(unset)|" if not d else ""}{v})')
+        self.assertGreater(rows, 20)
+        self.assertEqual(bad, [])
+        self.assertEqual(sorted(set(MENU_SHORT_ROWS) - matched), [], 'MENU_SHORT_ROWS entries no menu row matches')
 
     def test_documented_keys_exist(self):
         seen = {}
