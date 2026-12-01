@@ -485,7 +485,7 @@ int main(void) {
     mock_obj = 1, obj_mode = 0;
     uint64_t o_cam   = base + 0x4000;   // VS index 0, 0x980 B: the camera block -> obj
     uint64_t o_blk   = base + 0x5000;   // VS index 2 (c5), 256 B: an object block -> obj
-    uint64_t o_c4big = base + 0x5800;   // VS index 1, 0x300 B -> neither
+    uint64_t o_pal   = base + 0x5800;   // VS index 1, 0x300 B: a palette of 16 bones -> obj
     uint64_t o_c4    = base + 0x6000;   // VS index 1, 256 B -> c4 and obj
     uint64_t o_fs    = base + 0x6800;   // FS index 1, 128 B -> c4
     uint64_t o_frag  = base + 0x7000;   // FS index 0, 1024 B -> neither
@@ -496,7 +496,7 @@ int main(void) {
     CmdStream co = {0};
     cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   0, o_cam,   0x980);
     cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   2, o_blk,   256);
-    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   1, o_c4big, 0x300);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   1, o_pal,   0x300);
     cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   1, o_c4,    256);
     cmd_bind_ubo(&co, NVN_SHADER_STAGE_FRAGMENT, 1, o_fs,    128);
     cmd_bind_ubo(&co, NVN_SHADER_STAGE_FRAGMENT, 0, o_frag,  1024);
@@ -509,7 +509,7 @@ int main(void) {
     mock_list_key1 = 0x1003, mock_list_h1 = (const nvn_range_list *)&l5;
     uint64_t o_handles[2] = {(uint64_t)(uintptr_t)co.data, mock_list_key1};
     static const struct { int off; uint64_t size; int c4, obj; } want[] = {
-        {0x4000, 0x980, 0, 1}, {0x5000, 256, 0, 1}, {0x5800, 0x300, 0, 0}, {0x6000, 256, 1, 1}, {0x6800, 128, 1, 0},
+        {0x4000, 0x980, 0, 1}, {0x5000, 256, 0, 1}, {0x5800, 0x300, 0, 1}, {0x6000, 256, 1, 1}, {0x6800, 128, 1, 0},
         {0x7000, 1024, 0, 0}, {0x7800, 0x900, 0, 0}, {0x8800, 512, 0, 0}, {0x9000, 512, 0, 1}, {0xa000, 256, 0, 1},
     };
     for (int reads = 2; reads >= 1; reads--) {

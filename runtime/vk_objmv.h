@@ -1,8 +1,8 @@
-// DKB_OBJMV (objmv in dkb.ini, off by default; issue #580): per-object motion vectors for the rigid meshes and terrain
-// chunks that move by themselves. The game has no velocity pass and does not keep last frame's object constants, so
-// the replay keeps them: vk_objmv.c says what it keeps and how a draw finds its object in the previous frame, and
-// vk_objmv_pass.c draws the draws that moved again into the motion vectors. Off, every hook is one test of vk_objmv_on
-// and the replay is unchanged.
+// DKB_OBJMV (objmv in dkb.ini, off by default; issue #580): per-object motion vectors for the rigid meshes, terrain
+// chunks and skinned characters that move by themselves. The game has no velocity pass and does not keep last frame's
+// object constants, so the replay keeps them: vk_objmv.c says what it keeps and how a draw finds its object in the
+// previous frame, and vk_objmv_pass.c draws the draws that moved again into the motion vectors. Off, every hook is one
+// test of vk_objmv_on and the replay is unchanged.
 #pragma once
 #include <stdint.h>
 
@@ -16,18 +16,19 @@ extern int vk_objmv_on;   // DKB_OBJMV is not 0 (vk_objmv_init, at the replay's 
 enum {   // vk_objmv_mode, the value of DKB_OBJMV
     VK_OBJMV_MODE_OFF,       // 0, the default: nothing kept, nothing drawn
     VK_OBJMV_MODE_STORE,     // 1: the store alone (the transforms kept, nothing reads them)
-    VK_OBJMV_MODE_VECTORS,   // 2: the rigid and terrain draws whose transform changed get their own motion vectors
-                             //    (also ab, whose pass draws in the B blocks of DKB_AB only: vk_objmv_ab)
+    VK_OBJMV_MODE_VECTORS,   // 2: the rigid, terrain and skinned draws whose transform changed get their own motion
+                             //    vectors (also ab, whose pass draws in the B blocks of DKB_AB only: vk_objmv_ab)
     VK_OBJMV_MODE_VIEW,      // 3: as 2, and the motion vector image is shown in place of the picture
-    VK_OBJMV_MODE_CHECK,     // 4: every rigid and terrain draw with a partner goes through the pass (a consistency
-                             //    test: an object that did not move must get the camera's vector), shown as in 3
+    VK_OBJMV_MODE_CHECK,     // 4: every rigid, terrain and skinned draw with a partner goes through the pass (a
+                             //    consistency test: an object that did not move must get the camera's vector), the
+                             //    skinned draws that write no depth too, shown as in 3
 };
 extern int vk_objmv_mode;
 extern int vk_objmv_ab;   // DKB_OBJMV=ab: mode 2, the store in every frame, the pass only where rt_ab() is 1
 
 // What the motion pass (vk_objmv_pass.c) needs to draw a noted draw again later in the frame, kept from mode 2 on for
-// rigid and terrain draws. Guest addresses only: the pass resolves them to buffers when it draws (vk_mem_resolve), so
-// no Vulkan handle is held from the draw to the pass.
+// rigid, terrain and skinned draws (a skinned draw's bone attributes: VkObjmvSkin). Guest addresses only: the pass
+// resolves them to buffers when it draws (vk_mem_resolve), so no Vulkan handle is held from the draw to the pass.
 typedef struct {
     uint64_t ibuf, ind;       // index buffer and indirect arguments (0: none)
     uint64_t vaddr;           // position stream: attribute 0's stream address plus the attribute's offset
@@ -41,21 +42,37 @@ typedef struct {
     uint8_t op, prim, itype, vfmt;   // OP_DRAW.., NVN primitive, NVN index type, NVN vertex format of attribute 0
     uint8_t ok;               // 1: the pass can draw it (vk_objmv.c geo_note says when not)
     uint8_t restart;          // the game's indices restart strips at the all-ones value
+    uint8_t dw;               // the draw writes depth
+    uint8_t nb;               // skinned: the influences the vertex shader reads, 1 to 8 (vk_objmv.c skin_note); 0: not
+                              // a skinned draw the pass can take
 } VkObjmvGeo;
+
+// A skinned draw's bone index and weight attributes, as the vertex shader reads them (vk_objmv.c skin_note): influence
+// k is component k % 4 of index attribute k / 4, its weight the same component of weight attribute k / 4.
+typedef struct {
+    uint8_t wone;             // 1: no weight attribute; the one influence has weight 1
+    uint8_t na;               // index attributes (and weight attributes unless wone): 1 or 2
+    uint8_t ifmt[2], wfmt[2]; // their NVN vertex formats
+    uint32_t istride[2], wstride[2], isize[2], wsize[2];   // as VkObjmvGeo.vstride and .vsize
+    uint64_t iaddr[2], waddr[2];                           // as VkObjmvGeo.vaddr
+} VkObjmvSkin;
 
 #define VK_OBJMV_NONE UINT32_MAX   // no draw noted
 
-enum {   // VkObjmvDraw.kind: where the vertex shader reads its object's transform from (vk_objmv.c objmv_classify)
+enum {   // VkObjmvDraw.kind (also in DKB_OBJMV_READ's files): where the vertex shader reads its object's transform from
+         // (vk_objmv.c objmv_classify)
     VK_OBJMV_RIGID = 1,     // a 256-byte object block in c4, c5 or c6: rows 0-2 are its 3x4 world matrix
     VK_OBJMV_TERRAIN,       // a 256-byte object block in c7: rows 0-2 are its 3x4 world matrix
-    VK_OBJMV_OTHER,         // reads the camera block but no 256-byte object block (skinned meshes among them, whose
-                            // bones are in a palette): nothing kept
+    VK_OBJMV_OTHER,         // reads the camera block, but neither a 256-byte object block nor a palette: nothing kept
     VK_OBJMV_UNKNOWN,       // the program's uniform slots are not known yet (its first draw): nothing kept
+    VK_OBJMV_SKINNED,       // a palette of 3x4 world-space bone matrices in c4, 48 bytes each (last, so that the kinds
+                            // above keep the numbers they had in DKB_OBJMV_READ's files before skinned draws)
 };
 enum {   // VkObjmvDraw.status: what the previous frame has for this draw
     VK_OBJMV_PAIRED = 1,    // the same object's transform: prev is filled
-    VK_OBJMV_JUMPED,        // the partner moved too far (another instance of the mesh): prev filled, not to be used
-    VK_OBJMV_MISMATCH,      // the partner kept another kind or slot, or nothing
+    VK_OBJMV_JUMPED,        // the partner moved too far (another instance of the mesh), or was another draw's partner
+                            // already (skinned): prev filled, not to be used
+    VK_OBJMV_MISMATCH,      // the partner kept another kind, size or slot, or nothing
     VK_OBJMV_NEW,           // the previous frame had no draw of this key at this rank
     VK_OBJMV_NO_PREV,       // the previous frame had no scene draws (the first frame, a gap)
     VK_OBJMV_NO_DATA,       // nothing kept for this draw (VK_OBJMV_OTHER, _UNKNOWN, a block the snapshot lacks)
@@ -63,8 +80,8 @@ enum {   // VkObjmvDraw.status: what the previous frame has for this draw
 
 typedef struct {
     uint64_t addr;          // the block's guest address in its frame
-    const float *m;         // the kept rows: a 3x4 row-major matrix, 12 floats; NULL: nothing
-    uint32_t size;          // bytes at m: 48 (rows 0-2)
+    const float *m;         // the kept rows: 3x4 row-major matrices, 12 floats each; NULL: nothing
+    uint32_t size;          // bytes at m: 48 (rows 0-2) or the whole palette
     uint8_t slot;           // vertex-stage constant bank: 4 to 7 (c4 to c7)
 } VkObjmvXform;
 
@@ -90,8 +107,9 @@ uint32_t vk_objmv_draw(const struct VkExec *ex, uint32_t op, const void *payload
 // n-1 of it, which op_draw_impl did not see, with their c4 blocks of the vertex stage (addr[k], size[k]).
 void vk_objmv_merged(const struct VkExec *ex, const p_draw_idx *d, const uint64_t *addr, const uint32_t *size, int n);
 // Any thread, where vk_exec_draw.c prepare_draw has found a draw's pipeline: notes which uniform slots the vertex stage
-// of prog reads, which the store needs from the next draw of that program on.
-void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info);
+// of prog reads, which the store needs from the next draw of that program on, and from mode 2 on which components of
+// each vertex input the stage vs reads and how many palette entries it loads (from its SPIR-V, vk_objmv.c spv_scan).
+void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info, const GfxShader *vs);
 // The id the last vk_objmv_draw or vk_objmv_merged call gave (the last draw of a merged run), or VK_OBJMV_NONE.
 uint32_t vk_objmv_last(void);
 // A draw of the frame being replayed, by its id: 1 and *out. The pointers stay valid until the replay thread notes the
@@ -107,6 +125,12 @@ void vk_objmv_exit_log(void);
 // 0 when the store holds another frame; and a draw's geometry (NULL: none kept).
 uint32_t vk_objmv_frame_draws(uint64_t frame);
 const VkObjmvGeo *vk_objmv_geo(uint32_t id);
+// A skinned draw's bone attributes (NULL: none kept; valid as vk_objmv_geo's geometry).
+const VkObjmvSkin *vk_objmv_skin(uint32_t id);
+// A skinned draw whose position stream is at another address than its partner's (the game writes each frame's morphed
+// positions into one of two buffers in turn): the partner's id in the previous frame, whose stream the pass copied on
+// the GPU then; VK_OBJMV_NONE otherwise.
+uint32_t vk_objmv_moving_partner(uint32_t id);
 // The draw's key parts, for the readback's table: index buffer, vertex and fragment stage code.
 void vk_objmv_key(uint32_t id, uint64_t *ibuf, uint64_t *vs, uint64_t *fs);
 uint64_t vk_objmv_fence(void);   // the value the submission being replayed signals (vk_objmv_submit)
@@ -128,5 +152,6 @@ void vk_objmv_view(VkCommandBuffer cb, const VkTemporalIn *t, uint32_t w, uint32
                    uint32_t oh);
 // The pass's totals in the log (vk_objmv_exit_log).
 void vk_objmv_pass_log(const char *what);
-// Device idle, before it goes away (vk_device.c destroy_all): the pass's pipelines, timer queries and readback buffers.
+// Device idle, before it goes away (vk_device.c destroy_all): the pass's pipelines, timer queries, readback, upload and
+// history buffers.
 void vk_objmv_release(void);

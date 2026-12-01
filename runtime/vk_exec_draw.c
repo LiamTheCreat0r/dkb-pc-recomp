@@ -5245,8 +5245,8 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     DP_MARK(DP_PIPE);
     if (pending) return 0;   // a background worker is building it: the draw is skipped until it is ready
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
-    // DKB_OBJMV: the vertex stage's uniform slots
-    if (__builtin_expect(vk_objmv_on, 0)) vk_objmv_note_info(ex->prog, info);
+    // DKB_OBJMV: the vertex stage's uniform slots and inputs
+    if (__builtin_expect(vk_objmv_on, 0)) vk_objmv_note_info(ex->prog, info, vs);
     if (dc->MR.want) {
         if (sp != &s) s = *sp, sp = &s;
         merge_pick(ex, &s, &p, &info);   // a run of draws that may go as instances (vk_exec_draw_merge)

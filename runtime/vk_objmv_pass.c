@@ -1,9 +1,10 @@
-// DKB_OBJMV=2 and up (issue #580): motion vectors of the rigid meshes and terrain chunks that move by themselves. The
-// temporal upscalers get vectors from the camera alone (vk_dlss.c vk_temporal_inputs, shaders/dlss_mv.comp): a pixel's
-// depth is taken back through last frame's view-projection, so whatever moves on its own (the talking rock creature's
-// beak, a rotating prop) gets the motion of a still surface and smears. The store (vk_objmv.c) keeps each draw's 3x4
-// world matrix and finds the same object's matrix in the frame before. Here, right after the camera's pass, the draws
-// whose matrix changed are drawn again into the motion vector image, with this frame's and last frame's matrices and
+// DKB_OBJMV=2 and up (issue #580): motion vectors of the rigid meshes, terrain chunks and skinned characters that move
+// by themselves. The temporal upscalers get vectors from the camera alone (vk_dlss.c vk_temporal_inputs,
+// shaders/dlss_mv.comp): a pixel's depth is taken back through last frame's view-projection, so whatever moves on its
+// own (the talking rock creature's beak, a rotating prop, a character's face) gets the motion of a still surface and
+// smears. The store (vk_objmv.c) keeps each draw's 3x4 world matrix (a skinned draw's: its palette of bone matrices)
+// and finds the same object's in the frame before. Here, right after the camera's pass, the draws whose transform
+// changed are drawn again into the motion vector image, with this frame's and last frame's transforms and
 // view-projections, so that their pixels get the object's own motion; every other pixel keeps the camera's vector.
 //
 // The vertex shader is our own (shaders/objmv_vs.vert): the draw's attribute 0 through the two object-to-clip matrices.
@@ -12,12 +13,22 @@
 // scene depth decides which fragments count (objmv_fs.frag): our float operations differ from the game's, so the depth
 // is close but not equal, and a fragment is kept when its distance from the camera is within TOL of the scene's,
 // relative to the distance. That also leaves out what the scene shows in front of the object, the holes an alpha test
-// cut into it and any vertex the game's shader moved. Skinned meshes are not drawn: the store keeps no transform for
-// them, and their pixels keep the camera's vector.
+// cut into it and any vertex the game's shader moved.
 //
-// One pipeline per position format (Vulkan's vertex input converts it), and one more per format for the readback's
-// fragment shader: in the scenes measured every draw had RGB32F positions, so the pass made one pipeline, two with
-// DKB_OBJMV_READ. The run's total in the log says how many it made and which formats its draws had.
+// Skinned meshes (a palette of 3x4 world-space bone matrices in c4) go through their own vertex shader
+// (shaders/objmv_skin.vert): each vertex is skinned with this frame's palette for where it is and with last frame's
+// for where it was, with the influences the game's shader reads (vk_objmv.c skin_note). Both palettes go into a
+// host-visible buffer of the frame (Up), free again when the submission is done. A position stream the game rewrites
+// every frame, alternating between two buffers (the faces' morph targets), is copied on the GPU at the end of the pass
+// into the history (Hist), from which the next frame's pass takes last frame's positions. Of the up to three draws of
+// a character mesh (a depth pre-pass, then an opaque and a blended draw in the main pass, which write no depth), the
+// pass takes the one that writes depth: its geometry is what the scene depth holds. A mesh that is never drawn with
+// depth writes (blended only) keeps the vector of what lies behind it, which for an eyelash or an eye highlight is
+// the face it sits on.
+//
+// One pipeline per position format (Vulkan's vertex input converts it), one per skinned vertex layout (the position,
+// index and weight formats), and one more of each for the readback's fragment shader: in the scenes measured every
+// draw had RGB32F positions. The run's total in the log says how many it made and which formats its draws had.
 //
 // Conventions, as dlss_mv.comp: the same image (R16G16_SFLOAT, render pixels, last frame's position minus this one,
 // both ends without the jitter), drawn with the jitter the scene's draws had (vk_exec_draw.c record_fixed: the viewport
@@ -36,7 +47,8 @@
 // DKB_OBJMV_READ=w<lo>-<hi>:<step>[,...] (world-clock seconds, as DKB_SHOTS; up to eight windows): on the first frame
 // at or after each step, the camera's vectors, the vectors after the pass and, per pixel, the draw nearest the scene's
 // depth with its difference are copied out and written to objmv-f<frame>.bin in DKB_SHOTS_DIR (or the working folder)
-// once the GPU is done, with a table of the drawn draws and their matrices. Debug only; see objmv_check.frag.
+// once the GPU is done, with a table of the drawn draws and their matrices (a skinned draw's: the first bone of each
+// palette). Debug only; see objmv_check.frag.
 //
 // DKB_OBJMV=ab keeps the store and its geometry notes in every frame and draws the pass in the B blocks of DKB_AB only
 // (perf.c rt_ab), so that one run's "perf: ab frames" line gives the pass's cost. The summary lines give its recording
@@ -57,6 +69,7 @@
 
 #include "objmv_check_spv.h"
 #include "objmv_fs_spv.h"
+#include "objmv_skin_spv.h"
 #include "objmv_view_spv.h"
 #include "objmv_vs_spv.h"
 
@@ -68,26 +81,33 @@
 #define TOL 2e-3f
 #define TOL_READ 1e-2f   // the readback frames keep every fragment this near, and record its difference
 #define VIEW_SCALE 8.0f  // DKB_OBJMV=3: the vector length shown at full brightness, in render pixels
-#define PIPES 16
+#define PIPES 32
 #define JOBS 3
+#define UPS 4                   // the frames' upload buffers (palettes) in flight
+#define HIST_BYTES (4u << 20)   // a frame's history of moving position streams (those measured: 25 KB each)
+#define HIST_N 128
 #define SUMMARY_FRAMES 1800
 
-typedef struct {   // the push constants of the three shaders (objmv_vs.vert), 192 bytes
-    float now[16], prev[16];   // object space -> clip space, GLSL column-major
+typedef struct {   // the push constants of the shaders (objmv_vs.vert, objmv_skin.vert), 240 bytes
+    float now[16], prev[16];   // object space -> clip space, GLSL column-major (skinned: world space, less the
+                               // palette's origin, -> clip space)
     float a[4];                // jitter x, y; tolerance; NVN depth mode -w..w
     float b[4];                // P22, P23, P32 of the projection
     float c[4];                // depth range near, far; draw number; readback round
     float vp[4];               // viewport x, y, width, height
+    uint32_t d[4];             // skinned: this frame's and last frame's palette (vec4 index into Up), influences | 256
+                               // when the one influence has weight 1, bones in the palette
+    float on[4], op[4];        // skinned: this frame's and last frame's palette origin (xyz; w unused)
 } Push;
-_Static_assert(sizeof(Push) == 192, "objmv push constants");
+_Static_assert(sizeof(Push) == 240, "objmv push constants");
 
 static struct {
     int ok;                    // -1 not tried, 0 failed (logged), 1 ready
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
     VkSampler samp;
-    VkShaderModule vs, fs, fc;
-    struct { VkFormat f; int check; VkPipeline p; } pipe[PIPES];
+    VkShaderModule vs, fs, fc, sk;
+    struct { VkFormat f[5]; int check, skin; VkPipeline p; } pipe[PIPES];   // f: position, indices 0 and 1, weights
     int npipe;
     int vok;                   // the view's pipeline: -1 not tried, 0 failed, 1 ready
     VkDescriptorSetLayout vdsl;
@@ -96,17 +116,21 @@ static struct {
 } P = {.ok = -1, .vok = -1};
 
 // The draws of this frame's pass
+enum { VB_POS, VB_I0, VB_I1, VB_W0, VB_W1, VB_PREV, VBS };   // the vertex bindings of objmv_skin.vert (rigid: VB_POS)
 typedef struct {
     uint32_t id;
-    uint8_t kind, moved;
+    uint8_t kind, moved, nvb;
     VkPipeline pipe;
-    VkBuffer vb, ib, ab;
-    VkDeviceSize vo, vsz, io, ao;
+    VkBuffer vb[VBS], ib, ab;
+    VkDeviceSize vo[VBS], vsz[VBS], vst[VBS], io, ao;
     VkIndexType itype;
     VkPrimitiveTopology topo;
     VkBool32 restart;
     const VkObjmvGeo *g;
     const float *mnow, *mprev;
+    uint32_t psize;            // skinned: palette bytes
+    uint8_t pstream;           // skinned: last frame's position comes from the history (Hist), not this frame's stream
+    uint8_t keep;              // skinned: its stream moves; copied into this frame's history after the draws
     Push pc;
 } Item;
 static Item *items;
@@ -118,9 +142,11 @@ static uint32_t nitems, citems;
 static struct { uint64_t h; uint32_t gen; } seen[SEEN];
 static uint32_t seen_gen;
 
-static struct {   // counts, for the summary line
+static struct {   // counts, for the summary lines (rigid and terrain; sk_*: skinned)
     uint64_t frames, considered, unpaired, nogeo, other_target, other_cam, still, dup, unresolved, drawn, moved;
     uint64_t indirect, verts;
+    uint64_t sk_considered, sk_rule, sk_unpaired, sk_other_cam, sk_nodw, sk_still, sk_dup, sk_unresolved, sk_drawn;
+    uint64_t sk_moved, sk_stream, sk_verts, sk_noup, up_bytes, sk_nohist, hist_bytes;
     uint64_t cpu_ns, gpu_ns, gpu_n;  // the pass's recording on the replay thread; its GPU time over gpu_n frames
 } W, R;
 static uint64_t win_start;
@@ -162,6 +188,35 @@ static void gpu_time_end(VkCommandBuffer cb, uint32_t s) {
     vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qpool, 2 * s + 1);
     q_pending[s] = 1;
 }
+
+// A frame's upload buffer: the palettes its skinned draws read, host-visible, busy until the submission that reads it
+// is done (vk_completion_add, as the readbacks). Made at the first frame with a skinned draw to draw.
+typedef struct {
+    int busy;
+    VkBuffer buf;
+    VmaAllocation a;
+    uint8_t *map;
+    VkDeviceSize size, used;
+} Up;
+static Up ups[UPS];
+
+// The history: the moving position streams (the faces' morph targets) as this frame's pass read them on the GPU, for
+// the next frame's pass. The game writes each frame's morphed positions into one of two buffers in turn, and guest
+// memory is no record of them: while a frame is replayed the CPU's bytes of its stream can already differ from what
+// the GPU draws, so they are copied where the GPU reads them, after this frame's draws. Two buffers in turn: this
+// frame's submission writes one and reads the other, on the one queue, behind the full barriers around the pass. An
+// entry is found again through the draw's partner (vk_objmv_moving_partner). Each buffer is made when a stream first
+// goes into it.
+typedef struct {
+    VkBuffer buf;
+    VmaAllocation a;
+    uint64_t frame;            // the frame whose streams it holds; 0: none
+    uint32_t n;
+    VkDeviceSize used;
+    struct { uint32_t id, stride; VkDeviceSize off, size; } e[HIST_N];
+} Hist;
+static Hist hist[2];
+static int hcur;
 
 static VkImage best;   // DKB_OBJMV_READ: the per-pixel nearest draw (R32_UINT), made at the first readback
 static VmaAllocation best_a;
@@ -222,18 +277,20 @@ static int fail(const char *why) {
     return P.ok = 0;
 }
 
-// The pass's layout (push descriptors: the scene depth, the readback's image) and shaders, at its first frame.
+// The pass's layout (push descriptors: the scene depth, the readback's image, the upload buffer) and shaders, at its
+// first frame.
 static int init(void) {
     if (P.ok >= 0) return P.ok;
     VkCtx *c = vk_ctx();
     if (!vk_pipeline_push_fn()) return fail("no push descriptors");
     if (c->props.limits.maxPushConstantsSize < sizeof(Push)) return fail("too few push constant bytes");
-    VkDescriptorSetLayoutBinding b[2] = {
+    VkDescriptorSetLayoutBinding b[3] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
-                                           .bindingCount = 2, .pBindings = b};
+                                           .bindingCount = 3, .pBindings = b};
     VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push)};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
                               .minFilter = VK_FILTER_NEAREST, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
@@ -248,28 +305,37 @@ static int init(void) {
         vkCreateSampler(c->device, &si, NULL, &P.samp) != VK_SUCCESS)
         return fail("no pipeline layout or sampler");
     P.vs = module(objmv_vs_spv, sizeof objmv_vs_spv), P.fs = module(objmv_fs_spv, sizeof objmv_fs_spv);
-    P.fc = module(objmv_check_spv, sizeof objmv_check_spv);
-    if (!P.vs || !P.fs || !P.fc) return fail("a shader module could not be made");
+    P.fc = module(objmv_check_spv, sizeof objmv_check_spv), P.sk = module(objmv_skin_spv, sizeof objmv_skin_spv);
+    if (!P.vs || !P.fs || !P.fc || !P.sk) return fail("a shader module could not be made");
     return P.ok = 1;
 }
 
-// The pipeline for a position format: one vertex binding (its stride set at the bind), the triangle topologies and
-// primitive restart dynamic, no culling (the depth test keeps the side the scene shows), into one R16G16_SFLOAT target.
-static VkPipeline pipe_for(VkFormat f, int check) {
+// The pipeline for a vertex layout: f[0] the position format; skinned, f[1] and f[2] the two index attributes' formats
+// and f[3] and f[4] the weights'. One vertex binding per attribute (skinned: VB_* order, last frame's position in the
+// position's format; the strides set at the bind), the triangle topologies and primitive restart dynamic, no culling
+// (the depth test keeps the side the scene shows), into one R16G16_SFLOAT target.
+static VkPipeline pipe_for(const VkFormat f[5], int skin, int check) {
+    const int nf = skin ? 5 : 1;
     for (int i = 0; i < P.npipe; i++)
-        if (P.pipe[i].f == f && P.pipe[i].check == check) return P.pipe[i].p;
+        if (P.pipe[i].skin == skin && P.pipe[i].check == check && !memcmp(P.pipe[i].f, f, nf * sizeof *f))
+            return P.pipe[i].p;
     if (P.npipe == PIPES) return VK_NULL_HANDLE;
     VkPipelineShaderStageCreateInfo st[2] = {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
-         .module = P.vs, .pName = "main"},
+         .module = skin ? P.sk : P.vs, .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
          .module = check ? P.fc : P.fs, .pName = "main"}};
-    VkVertexInputBindingDescription vb = {0, 16, VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription va = {0, 0, f, 0};
+    VkVertexInputBindingDescription vb[VBS];
+    VkVertexInputAttributeDescription va[VBS];
+    const uint32_t n = skin ? VBS : 1;
+    for (uint32_t i = 0; i < n; i++) {
+        vb[i] = (VkVertexInputBindingDescription){i, 16, VK_VERTEX_INPUT_RATE_VERTEX};
+        va[i] = (VkVertexInputAttributeDescription){i, i, i == VB_PREV ? f[0] : f[i], 0};
+    }
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-                                               .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &vb,
-                                               .vertexAttributeDescriptionCount = 1,
-                                               .pVertexAttributeDescriptions = &va};
+                                               .vertexBindingDescriptionCount = n, .pVertexBindingDescriptions = vb,
+                                               .vertexAttributeDescriptionCount = n,
+                                               .pVertexAttributeDescriptions = va};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                  .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkPipelineViewportStateCreateInfo vps = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -297,10 +363,13 @@ static VkPipeline pipe_for(VkFormat f, int check) {
                                        .pDynamicState = &dy, .layout = P.pl};
     VkPipeline p = VK_NULL_HANDLE;
     if (vkCreateGraphicsPipelines(vk_ctx()->device, VK_NULL_HANDLE, 1, &gi, NULL, &p) != VK_SUCCESS) {
-        rt_log("objmv: no pipeline for position format %d: its draws keep the camera's motion", (int)f);
+        rt_log("objmv: no pipeline for position format %d%s: its draws keep the camera's motion", (int)f[0],
+               skin ? " (skinned)" : "");
         p = VK_NULL_HANDLE;
     }
-    P.pipe[P.npipe].f = f, P.pipe[P.npipe].check = check, P.pipe[P.npipe++].p = p;
+    memset(P.pipe[P.npipe].f, 0, sizeof P.pipe[P.npipe].f);
+    memcpy(P.pipe[P.npipe].f, f, nf * sizeof *f);
+    P.pipe[P.npipe].skin = skin, P.pipe[P.npipe].check = check, P.pipe[P.npipe++].p = p;
     return p;
 }
 
@@ -325,6 +394,15 @@ static void mvp(const double vp[16], const float *m, float out[16]) {
             for (int k = 0; k < 3; k++) v += vp[r * 4 + k] * (double)m[k * 4 + c];
             out[c * 4 + r] = (float)v;
         }
+}
+
+// a row-major 4x4 (double) times a translation by o, into GLSL's column-major: a skinned draw's palette goes to the GPU
+// less its origin o, so that the shader's float sums stay small (up_palette)
+static void vp_at(const double vp[16], const double o[3], float out[16]) {
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 3; c++) out[c * 4 + r] = (float)vp[r * 4 + c];
+        out[12 + r] = (float)(vp[r * 4 + 3] + vp[r * 4] * o[0] + vp[r * 4 + 1] * o[1] + vp[r * 4 + 2] * o[2]);
+    }
 }
 
 // ---- the readback (DKB_OBJMV_READ)
@@ -460,6 +538,16 @@ static void summary(const char *what, const typeof(W) *s) {
            (unsigned long long)s->frames, s->nogeo / n, s->other_target / n, s->considered / n, s->unpaired / n,
            s->other_cam / n, s->still / n, s->dup / n, s->unresolved / n, s->drawn / n, s->moved / n, s->indirect / n,
            s->verts / n);
+    rt_log("objmv: motion pass, %s, skinned draws: per frame %.1f into the scene depth; of these %.2f not taken by the "
+           "bone rule (vk_objmv.c skin_note), %.2f without a partner, %.2f with another camera, %.1f that write no "
+           "depth (%s), %.2f did not move, %.2f drawn twice in the frame, %.2f whose buffers did not resolve, %.2f "
+           "without an upload buffer; drawn %.2f (%.2f that moved, %.2f with last frame's position stream from the "
+           "history), %.0f vertices; %.1f KiB uploaded, %.1f KiB of moving streams kept in the history (%.2f that did "
+           "not fit)", what, s->sk_considered / n, s->sk_rule / n, s->sk_unpaired / n, s->sk_other_cam / n,
+           s->sk_nodw / n, vk_objmv_mode == VK_OBJMV_MODE_CHECK ? "drawn too in DKB_OBJMV=4" : "not drawn: the pass "
+           "takes the mesh's draw that writes depth", s->sk_still / n, s->sk_dup / n, s->sk_unresolved / n,
+           s->sk_noup / n, s->sk_drawn / n, s->sk_moved / n, s->sk_stream / n, s->sk_verts / n,
+           (double)s->up_bytes / n / 1024, (double)s->hist_bytes / n / 1024, s->sk_nohist / n);
     rt_log("objmv: motion pass, %s, time: %.3f ms a frame recording it on the replay thread, %.3f ms of GPU time a "
            "frame (%llu frames timed)%s", what, (double)s->cpu_ns / n / 1e6,
            s->gpu_n ? (double)s->gpu_ns / (double)s->gpu_n / 1e6 : 0.0, (unsigned long long)s->gpu_n,
@@ -467,8 +555,8 @@ static void summary(const char *what, const typeof(W) *s) {
 }
 
 // The position formats (attribute 0's NVN vertex format) of the draws the pass took, by kind, for the run's log: how
-// many it drew and how many item_make refused (a format that is not float, a pipeline that could not be made, a
-// buffer that did not resolve)
+// many it drew and how many item_make refused (a format that is not float, skinned an index format that is not
+// unsigned or a weight format that is not float, a pipeline that could not be made, a buffer that did not resolve)
 #define FMTS 16
 static struct { uint8_t kind, vfmt; uint64_t drawn, failed; } fmts[FMTS];
 static int nfmts;
@@ -498,13 +586,15 @@ void vk_objmv_pass_log(const char *what) {
     for (int i = 0; i < nfmts && o < sizeof line - 96; i++) {
         int type = GFX_TYPE_FLOAT;
         VkFormat f = vk_vertex_format(fmts[i].vfmt, &type);
+        const char *k = fmts[i].kind == VK_OBJMV_SKINNED ? "skinned" : fmts[i].kind == VK_OBJMV_TERRAIN ? "terrain"
+                                                                                                  : "rigid";
         o += (size_t)snprintf(line + o, sizeof line - o, "%s %s 0x%02x (VkFormat %d): drawn %llu, refused %llu",
-                              i ? ";" : "", fmts[i].kind == VK_OBJMV_TERRAIN ? "terrain" : "rigid", fmts[i].vfmt,
-                              (int)f, (unsigned long long)fmts[i].drawn, (unsigned long long)fmts[i].failed);
+                              i ? ";" : "", k, fmts[i].vfmt, (int)f, (unsigned long long)fmts[i].drawn,
+                              (unsigned long long)fmts[i].failed);
     }
-    rt_log("objmv: motion pass, %s, pipelines: %d made (one per position format, and one more per format for "
-           "DKB_OBJMV_READ's frames), %d could not be made; position formats of the draws taken:%s", what, made,
-           P.npipe - made, nfmts ? line : " none");
+    rt_log("objmv: motion pass, %s, pipelines: %d made (one per position format and one per skinned vertex layout, "
+           "and one more of each for DKB_OBJMV_READ's frames), %d could not be made; position formats of the draws "
+           "taken:%s", what, made, P.npipe - made, nfmts ? line : " none");
 }
 
 static int resolve(uint64_t addr, uint64_t size, VkBuffer *b, VkDeviceSize *o, VkDeviceSize *avail) {
@@ -517,55 +607,94 @@ static int resolve(uint64_t addr, uint64_t size, VkBuffer *b, VkDeviceSize *o, V
     return 1;
 }
 
-// The size in bytes of an attribute in one of the float formats vk_pipeline.c vk_vertex_format returns for
-// GFX_TYPE_FLOAT (its table, and the 4-component formats it widens the 3-component 8- and 16-bit ones to); 0 for any
-// other format.
+// The size in bytes of an attribute in one of the formats vk_pipeline.c vk_vertex_format returns (its table, and the
+// 4-component formats it widens the 3-component 8- and 16-bit ones to); 0 for any other format.
 static uint32_t attr_bytes(VkFormat f) {
     switch (f) {
     case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_USCALED: case VK_FORMAT_R8_SSCALED:
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT:
         return 1;
     case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_USCALED: case VK_FORMAT_R8G8_SSCALED:
-    case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_USCALED:
-    case VK_FORMAT_R16_SSCALED:
+    case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_USCALED: case VK_FORMAT_R16_SSCALED: case VK_FORMAT_R16_UINT:
+    case VK_FORMAT_R16_SINT:
         return 2;
     case VK_FORMAT_R8G8B8_UNORM: case VK_FORMAT_R8G8B8_SNORM: case VK_FORMAT_R8G8B8_USCALED:
-    case VK_FORMAT_R8G8B8_SSCALED:
+    case VK_FORMAT_R8G8B8_SSCALED: case VK_FORMAT_R8G8B8_UINT: case VK_FORMAT_R8G8B8_SINT:
         return 3;
     case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_USCALED:
-    case VK_FORMAT_R8G8B8A8_SSCALED: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_R16G16_SFLOAT:
-    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_USCALED:
-    case VK_FORMAT_R16G16_SSCALED: case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-    case VK_FORMAT_A2B10G10R10_SNORM_PACK32: case VK_FORMAT_A2B10G10R10_USCALED_PACK32:
-    case VK_FORMAT_A2B10G10R10_SSCALED_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_R8G8B8A8_SSCALED: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT:
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16_UNORM:
+    case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_USCALED: case VK_FORMAT_R16G16_SSCALED:
+    case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_R32_UINT:
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_SNORM_PACK32:
+    case VK_FORMAT_A2B10G10R10_USCALED_PACK32: case VK_FORMAT_A2B10G10R10_SSCALED_PACK32:
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
         return 4;
     case VK_FORMAT_R16G16B16_SFLOAT: case VK_FORMAT_R16G16B16_UNORM: case VK_FORMAT_R16G16B16_SNORM:
-    case VK_FORMAT_R16G16B16_USCALED: case VK_FORMAT_R16G16B16_SSCALED:
+    case VK_FORMAT_R16G16B16_USCALED: case VK_FORMAT_R16G16B16_SSCALED: case VK_FORMAT_R16G16B16_UINT:
+    case VK_FORMAT_R16G16B16_SINT:
         return 6;
     case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM:
-    case VK_FORMAT_R16G16B16A16_USCALED: case VK_FORMAT_R16G16B16A16_SSCALED: case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_R16G16B16A16_USCALED: case VK_FORMAT_R16G16B16A16_SSCALED: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32G32_SFLOAT: case VK_FORMAT_R32G32_UINT:
+    case VK_FORMAT_R32G32_SINT:
         return 8;
-    case VK_FORMAT_R32G32B32_SFLOAT:
+    case VK_FORMAT_R32G32B32_SFLOAT: case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32_SINT:
         return 12;
-    case VK_FORMAT_R32G32B32A32_SFLOAT:
+    case VK_FORMAT_R32G32B32A32_SFLOAT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
         return 16;
     default:
         return 0;
     }
 }
 
-// The draw's buffers and pipeline, its matrices into it->pc; 0 when it cannot be drawn.
-static int item_make(Item *it, const VkObjmvGeo *g, int check) {
-    int type = GFX_TYPE_FLOAT;
-    VkFormat f = vk_vertex_format(g->vfmt, &type);
-    if (f == VK_FORMAT_UNDEFINED || type != GFX_TYPE_FLOAT) return 0;
-    // A stride is 0 or at least the attribute's extent (VUID-vkCmdBindVertexBuffers2-pStrides-06209), and the position
-    // is at offset 0 of its binding, so its extent is the format's size. A stride of 0 would draw every vertex at one
-    // place, and a format of unknown size is refused with the rest.
+// One vertex binding of an item: the stream at addr (size bytes from it, 0: to the end of its backing), its stride,
+// read as format f at offset 0. A stride is 0 or at least the attribute's extent, which at offset 0 is the format's
+// size (VUID-vkCmdBindVertexBuffers2-pStrides-06209); a stride of 0 would read every vertex at one place, so it is
+// refused too, as is a format of unknown size.
+static int item_vb(Item *it, int k, VkFormat f, uint64_t addr, uint32_t size, uint32_t stride) {
     const uint32_t ab = attr_bytes(f);
-    if (!ab || g->vstride < ab) return 0;
+    if (!ab || stride < ab) return 0;
     VkDeviceSize avail;
-    if (!resolve(g->vaddr, 1, &it->vb, &it->vo, &avail)) return 0;
-    it->vsz = g->vsize && g->vsize < avail ? g->vsize : avail;
+    if (!resolve(addr, 1, &it->vb[k], &it->vo[k], &avail)) return 0;
+    it->vsz[k] = size && size < avail ? size : avail, it->vst[k] = stride;
+    return 1;
+}
+
+// The draw's buffers and pipeline into it; 0 when it cannot be drawn. Skinned (s, its bone attributes): the bindings
+// of objmv_skin.vert, the second index or weight attribute bound as the first when the draw has one (the shader reads
+// only nb influences), the weights as the position when there are none (wone), last frame's position as this frame's
+// (vk_objmv_pass puts last frame's stream from the history there when there is one).
+static int item_make(Item *it, const VkObjmvGeo *g, const VkObjmvSkin *s, int check) {
+    int type = GFX_TYPE_FLOAT;
+    VkFormat f[5] = {vk_vertex_format(g->vfmt, &type)};
+    if (f[0] == VK_FORMAT_UNDEFINED || type != GFX_TYPE_FLOAT ||
+        !item_vb(it, VB_POS, f[0], g->vaddr, g->vsize, g->vstride))
+        return 0;
+    it->nvb = 1;
+    if (s) {
+        for (int k = 0; k < 2; k++) {
+            const int a = k < s->na ? k : 0;
+            f[1 + k] = vk_vertex_format(s->ifmt[a], &type);
+            if (f[1 + k] == VK_FORMAT_UNDEFINED || type != GFX_TYPE_UINT ||
+                !item_vb(it, VB_I0 + k, f[1 + k], s->iaddr[a], s->isize[a], s->istride[a]))
+                return 0;
+            if (s->wone) {
+                f[3 + k] = f[0], it->vb[VB_W0 + k] = it->vb[VB_POS], it->vo[VB_W0 + k] = it->vo[VB_POS];
+                it->vsz[VB_W0 + k] = it->vsz[VB_POS], it->vst[VB_W0 + k] = it->vst[VB_POS];
+                continue;
+            }
+            f[3 + k] = vk_vertex_format(s->wfmt[a], &type);
+            if (f[3 + k] == VK_FORMAT_UNDEFINED || type != GFX_TYPE_FLOAT ||
+                !item_vb(it, VB_W0 + k, f[3 + k], s->waddr[a], s->wsize[a], s->wstride[a]))
+                return 0;
+        }
+        it->vb[VB_PREV] = it->vb[VB_POS], it->vo[VB_PREV] = it->vo[VB_POS], it->vsz[VB_PREV] = it->vsz[VB_POS];
+        it->vst[VB_PREV] = it->vst[VB_POS];
+        it->nvb = VBS;
+    }
     if (g->op != OP_DRAW) {
         uint32_t isz = g->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? 2 : 4;
         it->itype = isz == 2 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
@@ -575,7 +704,7 @@ static int item_make(Item *it, const VkObjmvGeo *g, int check) {
             (!resolve(g->ind, sizeof(VkDrawIndexedIndirectCommand), &it->ab, &it->ao, NULL) || it->ao % 4))
             return 0;
     }
-    it->pipe = pipe_for(f, check);
+    it->pipe = pipe_for(f, s != NULL, check);
     if (!it->pipe) return 0;
     it->topo = g->prim == NVN_DRAW_PRIMITIVE_TRIANGLE_STRIP ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
                                                              : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -584,8 +713,75 @@ static int item_make(Item *it, const VkObjmvGeo *g, int check) {
     return 1;
 }
 
-// rd: the readback's round (objmv_check.frag: 0 finds each pixel's nearest fragment, 1 writes its vector), -1 none
-static void draw_items(VkCommandBuffer cb, const VkTemporalIn *t, VkImageView zv, int rd) {
+// ---- skinned draws: the upload buffer and the history
+
+static Up *up_take(VkDeviceSize need) {
+    for (int i = 0; i < UPS; i++) {
+        Up *u = &ups[i];
+        if (__atomic_load_n(&u->busy, __ATOMIC_ACQUIRE)) continue;
+        if (u->buf && u->size < need) vmaDestroyBuffer(vk_ctx()->vma, u->buf, u->a), u->buf = VK_NULL_HANDLE;
+        if (!u->buf) {
+            VkDeviceSize size = need < (1u << 20) ? (1u << 20) : (need + 0xffff) & ~(VkDeviceSize)0xffff;
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                   VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo info;
+            if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &u->buf, &u->a, &info) != VK_SUCCESS || !info.pMappedData) {
+                u->buf = VK_NULL_HANDLE;
+                return NULL;
+            }
+            u->map = info.pMappedData, u->size = size;
+        }
+        u->used = 0;
+        return u;
+    }
+    return NULL;
+}
+
+static void up_done(void *arg) { __atomic_store_n(&((Up *)arg)->busy, 0, __ATOMIC_RELEASE); }
+
+// What this frame uploaded, so that the draws of one skeleton share one copy (the store keeps one per palette)
+#define UPLOADS 256
+static struct { const void *src; uint32_t at; double o[3]; } upl[UPLOADS];
+static uint32_t nupl;
+
+// A palette (size bytes of 3x4 matrices) into u less its origin, bone 0's translation, so that the shader's float
+// arithmetic works on numbers near zero: its vec4 index and the origin in o
+static uint32_t up_palette(Up *u, const float *m, uint32_t size, double o[3]) {
+    for (uint32_t i = 0; i < nupl; i++)
+        if (upl[i].src == m) return memcpy(o, upl[i].o, sizeof upl[i].o), upl[i].at;
+    for (int k = 0; k < 3; k++) o[k] = m[4 * k + 3];
+    float *d = (float *)(u->map + u->used);
+    for (uint32_t b = 0; b < size / 48; b++)
+        for (int r = 0; r < 3; r++) {
+            const float *s = m + 12 * b + 4 * r;
+            float *t = d + 12 * b + 4 * r;
+            t[0] = s[0], t[1] = s[1], t[2] = s[2], t[3] = (float)((double)s[3] - o[r]);
+        }
+    uint32_t at = (uint32_t)(u->used / 16);
+    u->used += size;
+    if (nupl < UPLOADS) upl[nupl].src = m, upl[nupl].at = at, memcpy(upl[nupl++].o, o, sizeof upl[0].o);
+    return at;
+}
+
+static int hist_buf(Hist *h) {
+    if (h->buf) return 1;
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = HIST_BYTES,
+                             .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &h->buf, &h->a, NULL) == VK_SUCCESS) return 1;
+    h->buf = VK_NULL_HANDLE;
+    return 0;
+}
+
+// ---- the draws
+
+// rd: the readback's round (objmv_check.frag: 0 finds each pixel's nearest fragment, 1 writes its vector), -1 none;
+// u: this frame's upload buffer (the palettes of its skinned draws), NULL without skinned draws
+static void draw_items(VkCommandBuffer cb, const VkTemporalIn *t, VkImageView zv, int rd, const Up *u) {
     VkPipeline cur = VK_NULL_HANDLE;
     for (uint32_t i = 0; i < nitems; i++) {
         Item *it = &items[i];
@@ -595,12 +791,22 @@ static void draw_items(VkCommandBuffer cb, const VkTemporalIn *t, VkImageView zv
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cur);
             VkDescriptorImageInfo zi = {P.samp, zv, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo bi = {VK_NULL_HANDLE, best_v, VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet wr[2] = {
+            VkDescriptorBufferInfo ui = {u ? u->buf : VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet wr[3] = {
                 {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
-                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi},
-                {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
-                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &bi}};
-            rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, P.pl, 0, rd >= 0 ? 2 : 1, wr);
+                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &zi}};
+            uint32_t nw = 1;
+            if (rd >= 0)
+                wr[nw++] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1,
+                                                  .descriptorCount = 1,
+                                                  .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                                  .pImageInfo = &bi};
+            if (u)
+                wr[nw++] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2,
+                                                  .descriptorCount = 1,
+                                                  .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                  .pBufferInfo = &ui};
+            rec_push(vk_pipeline_push_fn(), cb, VK_PIPELINE_BIND_POINT_GRAPHICS, P.pl, 0, nw, wr);
         }
         // The scene's viewport for this draw, moved by the jitter as vk_exec_draw.c record_fixed moves it
         float w = g->vp[2] < 1 ? 1 : g->vp[2], h = g->vp[3] < 1 ? 1 : g->vp[3];
@@ -608,8 +814,7 @@ static void draw_items(VkCommandBuffer cb, const VkTemporalIn *t, VkImageView zv
         vkCmdSetViewportWithCount(cb, 1, &v);
         vkCmdSetPrimitiveTopology(cb, it->topo);
         vkCmdSetPrimitiveRestartEnable(cb, it->restart);
-        VkDeviceSize stride = g->vstride;
-        vkCmdBindVertexBuffers2(cb, 0, 1, &it->vb, &it->vo, &it->vsz, &stride);
+        vkCmdBindVertexBuffers2(cb, 0, it->nvb, it->vb, it->vo, it->vsz, it->vst);
         it->pc.c[3] = rd > 0 ? 1.0f : 0.0f;
         vkCmdPushConstants(cb, P.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof it->pc,
                            &it->pc);
@@ -654,35 +859,62 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
     if (!job) reading = 0;
     if (!++seen_gen) seen_gen = 1;
     nitems = 0;
+    VkDeviceSize need = 0;   // the upload buffer's bytes at most (before draws of one skeleton share a copy)
+    uint32_t nskin = 0;
+    // The history: last frame's (hp, when the pass ran in the frame just before) and this frame's (hc)
+    hcur ^= 1;
+    Hist *hc = &hist[hcur], *hp = &hist[hcur ^ 1];
+    const int hp_ok = hp->buf && hp->frame + 1 == frame;
+    hc->frame = 0, hc->n = 0, hc->used = 0;
     for (uint32_t id = 0; id < n; id++) {
         VkObjmvDraw d;
-        if (!vk_objmv_get(id, &d) || (d.kind != VK_OBJMV_RIGID && d.kind != VK_OBJMV_TERRAIN)) continue;
+        if (!vk_objmv_get(id, &d) ||
+            (d.kind != VK_OBJMV_RIGID && d.kind != VK_OBJMV_TERRAIN && d.kind != VK_OBJMV_SKINNED))
+            continue;
+        const int skin = d.kind == VK_OBJMV_SKINNED;
         const VkObjmvGeo *g = vk_objmv_geo(id);
-        if (!g) {   // not drawable (vk_objmv.c geo_note), into whichever target
-            W.nogeo++;
+        const VkObjmvSkin *s = skin ? vk_objmv_skin(id) : NULL;
+        if (!g || (skin && !s)) {   // not drawable (vk_objmv.c geo_note, skin_note), into whichever target
+            if (skin) W.sk_rule++;
+            else W.nogeo++;
             continue;
         }
         if (g->zaddr != zaddr || g->zw != w || g->zh != h) {   // the probes' faces, smaller passes
             W.other_target++;
             continue;
         }
-        W.considered++;
+        if (skin) W.sk_considered++;
+        else W.considered++;
         if (d.status != VK_OBJMV_PAIRED || !d.now.m || !d.prev.m) {
-            W.unpaired++;
+            if (skin) W.sk_unpaired++;
+            else W.unpaired++;
             continue;
         }
         if (g->cam != cam) {   // drawn with another camera block than the scene's (whose last frame we lack)
-            W.other_cam++;
+            if (skin) W.sk_other_cam++;
+            else W.other_cam++;
             continue;
         }
-        int moved = memcmp(d.now.m, d.prev.m, 48) != 0;
+        if (skin && !g->dw) {   // a character's main-pass draws: its pre-pass draw gave the depth, and is taken
+            W.sk_nodw++;
+            if (!check) continue;
+        }
+        // A moving position stream: last frame's entry in the history, found through the partner
+        const uint32_t pid = skin ? vk_objmv_moving_partner(id) : VK_OBJMV_NONE;
+        int hprev = -1;
+        for (uint32_t k = 0; pid != VK_OBJMV_NONE && hp_ok && k < hp->n && hprev < 0; k++)
+            if (hp->e[k].id == pid && hp->e[k].stride == g->vstride) hprev = (int)k;
+        // (a moving stream counts as moved even without history: it must be drawn to be kept for the next frame)
+        const int moved = memcmp(d.now.m, d.prev.m, d.now.size) != 0 || pid != VK_OBJMV_NONE;
         if (!moved && !check) {
-            W.still++;
+            if (skin) W.sk_still++;
+            else W.still++;
             continue;
         }
         if (once_seen(mix(mix(mix(mix(g->ibuf, (uint64_t)(uint32_t)g->count), (uint64_t)(uint32_t)g->base), g->vaddr),
                           d.now.addr))) {
-            W.dup++;
+            if (skin) W.sk_dup++;
+            else W.dup++;
             continue;
         }
         if (nitems == citems) {
@@ -693,23 +925,73 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
         }
         Item *it = &items[nitems];
         memset(it, 0, sizeof *it);
-        if (!item_make(it, g, reading)) {
-            W.unresolved++;
+        if (!item_make(it, g, s, reading)) {
+            if (skin) W.sk_unresolved++;
+            else W.unresolved++;
             fmt_count(d.kind, g->vfmt, 0);
             continue;
         }
         fmt_count(d.kind, g->vfmt, 1);
         it->id = id, it->kind = d.kind, it->moved = (uint8_t)moved, it->g = g, it->mnow = d.now.m, it->mprev = d.prev.m;
-        mvp(t->vp, d.now.m, it->pc.now);
-        mvp(prev_vp, d.prev.m, it->pc.prev);
         it->pc.a[0] = t->jx, it->pc.a[1] = t->jy, it->pc.a[2] = reading ? TOL_READ : TOL;
         it->pc.a[3] = (float)nvn_depth_minus_w();
         it->pc.b[0] = pj[10], it->pc.b[1] = pj[11], it->pc.b[2] = pj[14];
         it->pc.c[0] = g->dr[0], it->pc.c[1] = g->dr[1], it->pc.c[2] = (float)(nitems & 0xfff);
         memcpy(it->pc.vp, g->vp, sizeof it->pc.vp);
-        W.drawn++, W.moved += moved, W.indirect += g->op == OP_DRAW_IDX_IND;
-        if (g->op != OP_DRAW_IDX_IND) W.verts += (uint64_t)g->count;
+        if (skin) {   // the palettes and matrices once the upload buffer is known (below)
+            it->psize = d.now.size, it->pc.d[2] = g->nb | (s->wone ? 256u : 0), it->pc.d[3] = d.now.size / 48;
+            need += 2ull * d.now.size;
+            nskin++;
+            // the same range in last frame's buffer: the draw fetches the same vertices from it
+            if (hprev >= 0 && hp->e[hprev].size == it->vsz[VB_POS]) {
+                it->vb[VB_PREV] = hp->buf, it->vo[VB_PREV] = hp->e[hprev].off, it->vsz[VB_PREV] = hp->e[hprev].size;
+                it->pstream = 1;
+            }
+            it->keep = pid != VK_OBJMV_NONE && it->vsz[VB_POS] <= (1u << 20);
+        } else {
+            mvp(t->vp, d.now.m, it->pc.now);
+            mvp(prev_vp, d.prev.m, it->pc.prev);
+            W.drawn++, W.moved += moved, W.indirect += g->op == OP_DRAW_IDX_IND;
+            if (g->op != OP_DRAW_IDX_IND) W.verts += (uint64_t)g->count;
+        }
         nitems++;
+    }
+    // The skinned draws' palettes into this frame's upload buffer; without one they are left out, and the draw numbers
+    // (pc.c[2]) follow the items that stay
+    Up *u = nskin ? up_take(need) : NULL;
+    if (nskin) {
+        nupl = 0;
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < nitems; i++) {
+            Item *it = &items[i];
+            if (it->kind == VK_OBJMV_SKINNED) {
+                if (!u) {
+                    W.sk_noup++;
+                    continue;
+                }
+                double on[3], op[3];
+                it->pc.d[0] = up_palette(u, it->mnow, it->psize, on);
+                it->pc.d[1] = up_palette(u, it->mprev, it->psize, op);
+                vp_at(t->vp, on, it->pc.now);
+                vp_at(prev_vp, op, it->pc.prev);
+                for (int j = 0; j < 3; j++) it->pc.on[j] = (float)on[j], it->pc.op[j] = (float)op[j];
+                W.sk_stream += it->pstream;
+                W.sk_drawn++, W.sk_moved += it->moved;
+                if (it->g->op != OP_DRAW_IDX_IND) W.sk_verts += (uint64_t)it->g->count;
+            }
+            if (k != i) {
+                items[k] = *it;
+                items[k].pc.c[2] = (float)(k & 0xfff);
+            }
+            k++;
+        }
+        nitems = k;
+        if (u) {
+            vmaFlushAllocation(vk_ctx()->vma, u->a, 0, u->used);
+            W.up_bytes += u->used;
+            __atomic_store_n(&u->busy, 1, __ATOMIC_RELAXED);   // up_done's release store publishes
+            vk_completion_add(vk_objmv_fence(), up_done, u);
+        }
     }
     if (!nitems) {
         W.cpu_ns += kern_now_ns() - t_cpu;
@@ -732,15 +1014,32 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
     if (reading) {   // round 0 records the nearest fragment per pixel; it writes no colour
         vkCmdBeginRendering(cb, &ri);
         vkCmdSetScissorWithCount(cb, 1, &sc);
-        draw_items(cb, t, zv, 0);
+        draw_items(cb, t, zv, 0, u);
         vkCmdEndRendering(cb);
         full_barrier(cb);
     }
     vkCmdBeginRendering(cb, &ri);
     vkCmdSetScissorWithCount(cb, 1, &sc);
-    draw_items(cb, t, zv, reading ? 1 : -1);
+    draw_items(cb, t, zv, reading ? 1 : -1, u);
     vkCmdEndRendering(cb);
     full_barrier(cb);
+    // This frame's moving streams into the history, for the next frame's pass
+    int copied = 0;
+    for (uint32_t i = 0; i < nitems; i++) {
+        const Item *it = &items[i];
+        const VkDeviceSize sz = it->vsz[VB_POS];
+        if (!it->keep || hc->n == HIST_N || hc->used + sz > HIST_BYTES || !hist_buf(hc)) {
+            W.sk_nohist += it->keep;
+            continue;
+        }
+        VkBufferCopy c = {it->vo[VB_POS], hc->used, sz};
+        vkCmdCopyBuffer(cb, it->vb[VB_POS], hc->buf, 1, &c);
+        hc->e[hc->n].id = it->id, hc->e[hc->n].stride = (uint32_t)it->vst[VB_POS], hc->e[hc->n].off = hc->used;
+        hc->e[hc->n++].size = sz;
+        hc->used += (sz + 15) & ~(VkDeviceSize)15, W.hist_bytes += sz, copied = 1;
+    }
+    hc->frame = frame;
+    if (copied) full_barrier(cb);
     gpu_time_end(cb, qslot);
     if (reading) {
         copy_out(cb, t->mv_image, job->buf, 4ull * w * h, w, h);
@@ -829,7 +1128,7 @@ void vk_objmv_view(VkCommandBuffer cb, const VkTemporalIn *t, uint32_t w, uint32
     full_barrier(cb);
 }
 
-void vk_objmv_release(void) {   // device idle; the completion thread, which writes the readbacks, has stopped
+void vk_objmv_release(void) {   // device idle; the completion thread (readbacks, upload buffers) has stopped
     VkCtx *c = vk_ctx();
     if (!c) return;
     VkDevice d = c->device;
@@ -838,6 +1137,7 @@ void vk_objmv_release(void) {   // device idle; the completion thread, which wri
     if (P.vs) vkDestroyShaderModule(d, P.vs, NULL);
     if (P.fs) vkDestroyShaderModule(d, P.fs, NULL);
     if (P.fc) vkDestroyShaderModule(d, P.fc, NULL);
+    if (P.sk) vkDestroyShaderModule(d, P.sk, NULL);
     if (P.pl) vkDestroyPipelineLayout(d, P.pl, NULL);
     if (P.dsl) vkDestroyDescriptorSetLayout(d, P.dsl, NULL);
     if (P.samp) vkDestroySampler(d, P.samp, NULL);
@@ -857,4 +1157,13 @@ void vk_objmv_release(void) {   // device idle; the completion thread, which wri
     if (qpool) vkDestroyQueryPool(d, qpool, NULL);
     qpool = VK_NULL_HANDLE, q_tried = 0;
     memset(q_pending, 0, sizeof q_pending);
+    for (int i = 0; i < UPS; i++) {   // device idle: no submission reads them any more
+        if (ups[i].buf) vmaDestroyBuffer(c->vma, ups[i].buf, ups[i].a);
+        memset(&ups[i], 0, sizeof ups[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (hist[i].buf) vmaDestroyBuffer(c->vma, hist[i].buf, hist[i].a);
+        memset(&hist[i], 0, sizeof hist[i]);
+    }
+    hcur = 0, nupl = 0;
 }

@@ -137,9 +137,9 @@ static const CfgMeta metas[] = {
     {"REACTIVE_MASK", "off", "off|on|view|ab", LIVE},
     {"WINDOW_FILTER", "fsr1", "fsr1|linear|catmull_rom|lanczos", LIVE},
     {"LOD_BIAS", "off", "off|auto", RESTART},
-    // vk_objmv.c: the objects' own motion in the temporal upscalers' motion vectors, rigid meshes and terrain (#580);
-    // 1 the store alone, 2 the vectors, 3 also shown in place of the picture, 4 the consistency test, ab 2 with the
-    // pass in the B blocks of DKB_AB only; read at the first submission
+    // vk_objmv.c: the objects' own motion in the temporal upscalers' motion vectors, rigid meshes, terrain and
+    // skinned characters (#580); 1 the store alone, 2 the vectors, 3 also shown in place of the picture, 4 the
+    // consistency test, ab 2 with the pass in the B blocks of DKB_AB only; read at the first submission
     {"OBJMV", "0", "0|1|2|3|4|ab", RESTART},
     {"SHARPNESS", "80", "0..100", LIVE}, {"SMAA", "off", "off|low|medium|high", LIVE},
     // vk_crt.c: a CRT look on the finished SDR picture (Hookshot's filters); lines: the virtual raster's

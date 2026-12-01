@@ -1,36 +1,44 @@
-// DKB_OBJMV (issue #580): for every scene draw of a rigid mesh or a terrain chunk, the transform its object had in the
-// previous frame, for per-object motion vectors. The temporal upscalers get vectors from the camera alone (vk_dlss.c,
-// shaders/dlss_mv.comp), so what moves by itself smears; the game has no velocity pass, and by the time the main pass
-// is replayed it has already written the next frame's object blocks over the ones of the frame before (measured on
-// frame captures: 1 to 4 % of the blocks that changed still held last frame's bytes). So the replay keeps them. This
-// file is the store and its lookup; vk_objmv_pass.c draws the rigid and terrain draws again with them, into the motion
-// vectors. DKB_OBJMV=1 turns the store on alone, 2 and up the pass too (vk_objmv.h, the modes); 0 (the default), every
-// hook is one test of vk_objmv_on.
+// DKB_OBJMV (issue #580): for every scene draw of a rigid mesh, a terrain chunk or a skinned mesh, the transform its
+// object had in the previous frame (a skinned mesh's: its bone palette), for per-object motion vectors. The temporal
+// upscalers get vectors from the camera alone (vk_dlss.c, shaders/dlss_mv.comp), so what moves by itself smears; the
+// game has no velocity pass, and by the time the main pass is replayed it has already written the next frame's object
+// blocks over the ones of the frame before (measured on frame captures: 1 to 4 % of the blocks that changed still held
+// last frame's bytes). So the replay keeps them. This file is the store and its lookup; vk_objmv_pass.c draws the
+// rigid, terrain and skinned draws again with them, into the motion vectors. DKB_OBJMV=1 turns the store on alone, 2
+// and up the pass too (vk_objmv.h, the modes); 0 (the default), every hook is one test of vk_objmv_on.
 //
 // Scene draws. A draw into a pass with a single-sampled depth target and a colour target whose vertex stage reads the
 // camera block (c3, 0x980 bytes, vk_dlss.c CAM_BLOCK), as vk_dlss.c vk_dlss_scene_draw finds the scene. Which uniform
 // slots the vertex stage reads comes from the pipeline's reflection, noted per program where vk_exec_draw.c
 // prepare_draw finds the pipeline (vk_objmv_note_info): a program's very first draw is not classified yet.
 //
-// Kinds (objmv_classify), from the vertex stage's slots and the bound block sizes alone: the object block is the lowest
-// slot from c4 on that the stage reads and whose bound block is 256 bytes, and its rows 0-2 are the 3x4 row-major world
-// matrix. In c7 it is a terrain chunk (whose shader also reads larger shared blocks in c4 to c6), in c4 to c6 a rigid
-// mesh (some read a shared 0x1e0-byte c4 and their own block in c6, some only c5). Any other draw keeps nothing
-// (VK_OBJMV_OTHER): a skinned mesh, for one, reads its bones from a palette in c4 and keeps the camera's motion. On two
-// frame captures of the scene with Donkey Kong and Pauline, this rule and an offline rule checked against the shaders'
-// SPIR-V gave the same kind to 833,505 of the 833,506 draws that read the camera; the other was a program's first draw.
+// Kinds (objmv_classify), from the vertex stage's slots and the bound block sizes alone:
+// - the object block is the lowest slot from c4 on that the stage reads and whose bound block is 256 bytes, and its
+//   rows 0-2 are the 3x4 row-major world matrix. In c7 it is a terrain chunk (whose shader also reads larger shared
+//   blocks in c4 to c6), in c4 to c6 a rigid mesh (some read a shared 0x1e0-byte c4 and their own block in c6, some
+//   only c5);
+// - else, a c4 the stage reads whose size is a whole number of 48-byte 3x4 matrices up to 8 KiB is a palette of
+//   world-space bone matrices: a skinned mesh;
+// - else nothing is kept (VK_OBJMV_OTHER).
+// On two frame captures of the scene with Donkey Kong and Pauline, this rule and an offline rule checked against the
+// shaders' SPIR-V gave the same kind to 833,505 of the 833,506 draws that read the camera; the other was a program's
+// first draw. (That was measured before the palette rule above: a draw that reads only a shared c4 of 0x1e0 bytes is
+// counted as skinned in mode 1 now, although skin_note refuses it from mode 2 on.)
 //
 // Pairing. A uniform block's address never repeats on the next frame (the game alternates between two copies), so the
 // key is what the vertex fetch draws: index buffer, index count (left out for indirect draws), base vertex, the
 // vertex and fragment stage code (one lowered buffer per NVN 2 stage, nvn2_lower.cpp), and the depth target's size and
 // colour target count (so that a probe or half-size pass drawing the same mesh does not shift the ranks of the main
 // pass). The k-th draw of a key in a frame is paired with the k-th of that key in the frame before; a pair whose
-// position (the matrix's translation column) moved more than JUMP is rejected. That catches instances of one mesh that
-// changed places in the draw order, which the game does even with the camera still; such a draw then has no partner (it
-// keeps the camera's motion) rather than another instance's. Each frame keeps its keys in a list in order of first
-// appearance, with a small hash table of slots over it (KeyEnt, KeySlot): a draw probes its own frame's table once (a
-// miss leaves the free slot the new key goes into), and a key new in the frame is looked for in the previous frame's
-// list where the last one was found, in its table only when that fails. No lookup reads a record.
+// position (rows: the matrix's translation column; palettes: the mean of the bones' translations) moved more than JUMP
+// is rejected. That catches instances of one mesh that changed places in the draw order, which the game does even with
+// the camera still; such a draw then has no partner (it keeps the camera's motion) rather than another instance's. A
+// skinned mesh moves faster than that, and gets a second look (nearest): the draw of its key in the previous frame
+// nearest to it within a limit becomes its partner. No draw of the previous frame is the partner of two draws of a
+// frame (skin_pair). Each frame keeps its keys in a list in order of first appearance, with a small hash table of slots
+// over it (KeyEnt, KeySlot): a draw probes its own frame's table once (a miss leaves the free slot the new key goes
+// into), and a key new in the frame is looked for in the previous frame's list where the last one was found, in its
+// table only when that fails. No lookup reads a record.
 //
 // Order. The rank must follow the game's draw order whichever thread records a draw. All hooks run on the replay
 // thread, in the walk's order: where vk_exec.c collects the draws of a sliced pass (par_take, par_collect_walk; the
@@ -42,8 +50,16 @@
 // Data. The bytes are the uniform snapshot's (vk_usnap.c), as of the submit call, which is what the draw binds: the
 // game rewrites its blocks soon after submitting. With the store on, the snapshot also keeps the regions holding the
 // blocks read here in cached host memory (vk_usnap_cpu_reads 2, nvn_api.h nvn_ubo_obj_binding): its arena is uncached
-// for the CPU. Kept per draw: rows 0-2 (48 bytes) of its object block. Two frames are kept, in chunks that never move,
-// so the bytes the lookup hands out stay valid until the replay starts the next frame.
+// for the CPU. Kept per draw: rows 0-2 (48 bytes) of a rigid mesh's or terrain chunk's object block, the whole palette
+// of a skinned mesh (one copy per palette, submission and frame: keep_palette). Two frames are kept, in chunks that
+// never move, so the bytes the lookup hands out stay valid until the replay starts the next frame.
+//
+// Skinned draws, from mode 2 on: which attributes hold the bone indices and weights and how many influences the vertex
+// shader reads (skin_note, from the shader's SPIR-V and the draw's vertex formats), and whether the position stream
+// moves between two buffers from frame to frame (the faces' morph targets, which the CPU rewrites every frame), whose
+// last frame the pass keeps on the GPU (vk_objmv_pass.c, the history).
+#include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,17 +75,32 @@
 int vk_objmv_on, vk_objmv_mode, vk_objmv_ab;
 
 // The blocks read here, by slot and size: nvn_api.h nvn_ubo_obj_binding flags the bindings of these (c3, c4 to c17 in
-// objmv_classify) so that the snapshot mirrors them, and changes with them.
+// objmv_classify, the c4 palettes too) so that the snapshot mirrors them, and changes with them.
 #define CAM_BLOCK 0x980u       // c3, the camera block (vk_dlss.c CAM_BLOCK)
 #define OBJ_BLOCK 0x100u       // a rigid mesh's or terrain chunk's own block
 #define ROWS 48u               // rows 0-2 of it: a 3x4 row-major matrix
+#define BONE 48u               // a palette's bone: a 3x4 row-major matrix too
+#define PALETTE_MAX 0x2000u    // the largest palette kept (the largest measured: 0x1b00, 144 bones)
 // Largest position change accepted between the two frames of a pair, in world units. In two scenes (Donkey Kong and
 // Pauline; a level with about 2,900 rigid draws a frame), with the camera still and moving, the pairs this store made
-// that a pairing from frame captures also made moved by at most 0.69; the partners its ranks gave that were another
-// instance of the mesh were 1.35 to 274 apart, but for one at 0.42. In two more levels the few rigid draws that moved
-// more than 1 a frame did so by 2 to 430 units, objects put elsewhere (pooled, most likely) as often as fast ones.
-// 1 allows 30 units a second at 30 fps; faster motion keeps the camera's vector.
+// that a pairing from frame captures also made moved by at most 0.69 (rigid; skinned 0.25); the partners its ranks gave
+// that were another instance of the mesh were 1.35 to 274 apart, but for one at 0.42. In two more levels the few rigid
+// draws that moved more than 1 a frame did so by 2 to 430 units, objects put elsewhere (pooled, most likely) as often
+// as fast ones. 1 allows 30 units a second at 30 fps; faster motion keeps the camera's vector.
 #define JUMP 1.0f
+// Skinned meshes move faster than that. In a walk through the Canyon (the pairs' distances measured with DKB_OBJMV=4)
+// a palette whose key had one draw in each frame moved up to 2.4 units a frame (Donkey Kong's body; 2.2 and 2.0 for two
+// palettes whose bones lie within 0.05 to 0.2 of their mean), and those that moved 5 units or more were teleports or
+// another instance; where a key had several draws, the partners of another instance lay at least 10.6 spreads away (the
+// RMS distance of the bones from their mean), the right ones at most 3.5. So a palette that moved more than JUMP from
+// its partner by rank gets a second look (nearest): with one draw of its key in the last frame and none before it in
+// this one, that draw is its partner up to JUMP_MAX away (taken back if a second draw of the key follows in the frame);
+// otherwise the nearest draw of the key in the last frame within SPREAD_JUMP spreads (at least JUMP, at most JUMP_MAX)
+// is. Rigid draws keep JUMP: the few that moved more did so by 2 to 430 units, objects moved elsewhere (pooled, most
+// likely) as often as fast ones.
+#define SPREAD_JUMP 4.0f
+#define JUMP_MAX 4.0f
+#define NEAREST_MAX 256        // draws of the key looked at for the nearest one
 #define SUMMARY_FRAMES 1800
 
 // ---- what the vertex stage of a program reads (vk_objmv_note_info), by program serial (nvn_api_obj.c gives a new
@@ -95,6 +126,10 @@ typedef struct {
     uint64_t vs, fs;        // the vertex and fragment stage code (PE_CODES)
     uint32_t ubo;           // bit s: c[s] is read by the vertex stage (PE_INFO)
     uint32_t state;
+    // From mode 2 on, for a vertex stage that reads c3 and c4 (PE_INFO; spv_scan): bit 4 * L + c, component c of the
+    // input at Location L is read; c4dyn, how many reads of c4 take their offset from a value computed in the shader.
+    uint64_t comp;
+    uint32_t c4dyn;
 } ProgEnt;
 static ProgEnt progs[PROGS];
 static uint32_t progs_mask = PROGS - 1;   // DKB_OBJMV_PROGS
@@ -167,7 +202,7 @@ static ProgEnt *prog_ent(const prog_t *p) {
         if (q && q != PROG_BUSY && q != s &&
             __atomic_compare_exchange_n(&stale->serial, &q, PROG_BUSY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&stale->state, 0, __ATOMIC_RELEASE);
-            stale->vs = stale->fs = 0, stale->ubo = 0;
+            stale->vs = stale->fs = 0, stale->ubo = 0, stale->comp = 0, stale->c4dyn = 0;
             __atomic_store_n(&stale->serial, s, __ATOMIC_RELEASE);
             __atomic_add_fetch(&progs_taken, 1, __ATOMIC_RELAXED);
             return prog_fill(stale, p);
@@ -178,9 +213,58 @@ static ProgEnt *prog_ent(const prog_t *p) {
     return NULL;
 }
 
+// What a skinned mesh's vertex stage reads, from its SPIR-V (the shader translator's output for the lowered NVN 2
+// code): the components of each vertex input Location it reads, and how many of its reads of c4 take the offset from a
+// value the shader computed. The translator declares every input Location as its own four-component variable and reads
+// it one component at a time (an access chain with a constant index), and names the vertex stage's constant bank n
+// "vp_c<n>". A skinning shader reads one 3x4 matrix of the palette per influence, 12 floats at index * 48 + row, so its
+// c4 reads at computed offsets are 12 times its influences: 84 in Donkey Kong's head shader (7 influences, bone
+// indices from Locations 6 and 7, weights from 4 and 5), 60 (5) and 96 (8) in two others disassembled for issue #580.
+// Once per program, at its first prepared draw.
+static void spv_scan(const GfxShader *s, uint64_t *comp, uint32_t *c4dyn) {
+    *comp = 0, *c4dyn = 0;
+    uint64_t nw = 0;
+    const uint32_t *w = s ? gfx_shader_spirv(s, &nw) : NULL;
+    if (!w || nw < 5 || w[0] != 0x07230203u || !w[3] || w[3] > (1u << 22)) return;
+    uint32_t bound = w[3], c4 = 0;
+    // per id: 1 + the Location of an Input variable (0: none); constants: 1 + the value (0: not a constant)
+    uint8_t *loc = calloc(bound, 1), *input = calloc(bound, 1);
+    uint32_t *cval = calloc(bound, sizeof *cval);
+    if (!loc || !input || !cval) goto done;
+    for (uint64_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffffu, wc = w[i] >> 16;
+        if (!wc || i + wc > nw) break;
+        const uint32_t *a = w + i + 1;
+        if (op == 5 && wc >= 3 && a[0] < bound && !strncmp((const char *)&a[1], "vp_c4", 4 * (wc - 2)))   // OpName
+            c4 = a[0];
+        else if (op == 71 && wc >= 4 && a[0] < bound && a[1] == 30 && a[2] < 16)   // OpDecorate .. Location
+            loc[a[0]] = (uint8_t)(a[2] + 1);
+        else if (op == 59 && wc >= 4 && a[1] < bound && a[2] == 1)   // OpVariable, StorageClass Input
+            input[a[1]] = 1;
+        else if (op == 43 && wc >= 4 && a[1] < bound && a[2] < 0xffffffffu)   // OpConstant (32 bits)
+            cval[a[1]] = a[2] + 1;
+        else if ((op == 65 || op == 66) && wc >= 5 && a[2] < bound) {   // OpAccessChain, OpInBoundsAccessChain
+            uint32_t base = a[2];
+            if (input[base] && loc[base]) {
+                uint32_t ix = a[3] < bound ? cval[a[3]] : 0;
+                *comp |= (ix && ix <= 4 ? 1ull << (ix - 1) : 15ull) << (4 * (loc[base] - 1));
+            } else if (c4 && base == c4) {
+                int dyn = 0;
+                for (uint32_t k = 4; k < wc - 1; k++) dyn |= a[k] >= bound || !cval[a[k]];
+                *c4dyn += (uint32_t)dyn;
+            }
+        } else if (op == 61 && wc >= 4 && a[2] < bound && input[a[2]] && loc[a[2]]) {   // OpLoad of a whole input
+            *comp |= 15ull << (4 * (loc[a[2]] - 1));
+        }
+        i += wc;
+    }
+done:
+    free(loc), free(input), free(cval);
+}
+
 // Every recording thread calls it at every draw it prepares: after the first, one compare with the thread's last entry
 // (runs of draws share a program) or one probe of the table.
-void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info) {
+void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info, const GfxShader *vs) {
     static _Thread_local ProgEnt *last;
     // Both loads are acquire: prog_ent's stale takeover clears state and then stores the new program's serial, so a
     // thread whose last is that entry can match the new serial while PE_INFO is still clear. Then it takes the slow
@@ -202,6 +286,13 @@ void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info) {
         if (bd->res && bd->stage == GFX_STAGE_VS && bd->kind == GFX_RES_UBO && bd->res->slot >= 0 && bd->res->slot < 32)
             ubo |= 1u << bd->res->slot;
     }
+    // A stage that reads the camera and c4 may skin (objmv_classify). The scan goes into locals and is stored with
+    // ubo, ahead of PE_INFO that publishes it: another thread may have set PE_INFO for this entry already, and two
+    // threads that both scan store the same values.
+    uint64_t comp = 0;
+    uint32_t c4dyn = 0;
+    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && (ubo >> 3 & 1) && (ubo >> 4 & 1)) spv_scan(vs, &comp, &c4dyn);
+    e->comp = comp, e->c4dyn = c4dyn;
     e->ubo = ubo;
     __atomic_or_fetch(&e->state, PE_INFO, __ATOMIC_RELEASE);
     last = e;
@@ -216,6 +307,10 @@ void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info) {
 #define BYTE_CHUNKS 64            // 16 MiB kept a frame
 #define FRAME_TARGETS 16          // depth targets whose draws a frame counts as it goes (TargetCount)
 #define TGI_NONE 0xffu            // Rec.tgi of a draw into a target past them
+#define KINDS (VK_OBJMV_SKINNED + 1)   // Rec.kind's values, VK_OBJMV_RIGID.. (0: none)
+#define SK_SHIFT 8
+#define SK_CHUNK (1u << SK_SHIFT)
+#define SK_CHUNKS 64              // 16,384 skinned layouts a frame (Frame.sc)
 
 // A draw's key (see Pairing above), as the key table's entries hold it.
 typedef struct {
@@ -224,9 +319,16 @@ typedef struct {
     int32_t count, base;             // index or vertex count (-1: an indirect draw), base vertex (first vertex)
 } Key;
 
+// Rec.flags
+#define REC_MOVING 1u   // skinned: its position stream is at another address than its partner's
+                        // (vk_objmv_moving_partner)
+#define REC_TAKEN 2u    // a skinned draw of the next frame has it as its partner (skin_pair): set while that frame is
+                        // noted, so a record's own frame never sees it
+
 typedef struct {
     // What the pairing reads of a partner in the previous frame (note) comes first, in 32 bytes, which note prefetches:
-    // the chunks are 64-byte aligned, so with a record size that is a multiple of 32 (192 bytes) they are one line
+    // the chunks are 64-byte aligned and the record size a multiple of 64 (192 bytes), so they are one line, and so are
+    // the bytes after them up to 64, where the shared-partner rule marks a partner (flags)
     const float *m;                  // the kept bytes (size of them), NULL: none
     float pos[3];
     uint32_t next;                   // the next draw of the key in the frame
@@ -235,23 +337,32 @@ typedef struct {
     uint8_t lost;                    // 1: the snapshot lacked the block; 2: the frame's byte store was full
     uint8_t merged;                  // drawn as an instance of a merged run (vk_objmv_merged)
     uint8_t tgi;                     // its depth target's counts in Frame.tc; TGI_NONE: none (frame_count walks)
-    uint32_t partner;                // the previous frame's draw of the key and rank
+    uint8_t skv;                     // skinned, mode 2 on: 1 + the bone rule's verdict (skin_note, SK_*); 0: not asked
+    uint8_t flags;                   // REC_MOVING, REC_TAKEN
+    uint32_t partner;                // the previous frame's draw of the key and rank (skinned: or the nearest one)
     uint32_t rank;
+    uint32_t sk;                     // skinned and taken by the bone rule: its attributes in Frame.sc; VK_OBJMV_NONE
     uint64_t ibuf, vs, fs, target;   // the key's parts that vk_objmv_key and frame_count read
     uint64_t addr;
     VkObjmvGeo g;                    // mode 2 and up (geo_note); g.ok 0 otherwise
 } Rec;
+_Static_assert(sizeof(Rec) == 192 && offsetof(Rec, merged) == 32 && offsetof(Rec, flags) < 64,
+               "a record is three cache lines, the pairing's fields in the first");
 
 // A frame's keys are a list in order of first appearance (KeyEnt, 64 bytes, written one after another) and a hash table
 // of 8-byte slots over it (KeySlot, cleared as the frame begins: 64 KiB at 8,192 slots). A probe reads slots until an
 // empty one, and a list entry only where a slot's tag matches: the table a frame probes is an eighth of what 64-byte
-// entries would take. The list holds the key itself, so no probe reads a record.
+// entries would take. The list holds the key itself, so no probe reads a record; a slot's tag and the key decide, and
+// a table that grows hashes its keys again (key_add), so the entry need not hold the hash.
 typedef struct {
     Key k;
-    uint64_t h;                      // key_hash of k
     uint32_t first, last, n;         // the key's draws in this frame
     uint32_t cursor;                 // the previous frame's next draw of the key not paired yet
+    uint32_t pfirst;                 // the previous frame's first draw of the key, where nearest starts
+    uint8_t pone;                    // the previous frame had one draw of the key (nearest's one-draw limit)
+    uint8_t back;                    // its first draw is paired by the one-draw limit: taken back if a second one comes
 } KeyEnt;
+_Static_assert(sizeof(KeyEnt) == 64, "a key entry is one cache line");
 
 typedef struct {
     uint32_t tag;                    // key_tag of the key's hash; 0: a free slot
@@ -260,10 +371,19 @@ typedef struct {
 
 // A frame's draws into one depth target (Rec.target), counted as note finishes each draw and as vk_objmv_merged marks
 // it, so that frame_count adds up the targets instead of walking every record.
+// The bone rule's verdicts on skinned draws (skin_note), counted per frame in the summary
+enum { SK_TAKEN, SK_NOGEO, SK_NOINDEX, SK_LAYOUT, SK_WEIGHTS, SK_LOADS, SK_RANGE, SK_FULL, SK_N };
+static const char *const sk_what[SK_N] = {"taken", "not drawable (as rigid draws)", "no integer attribute read",
+                                          "index components not from x", "weights not where the rule expects them",
+                                          "palette reads not 12 per influence", "an attribute not bound per vertex",
+                                          "the frame's array of skinned draws full"};
+
 typedef struct {
     uint64_t target;
     uint32_t draws, merged;
     uint32_t st[8];                  // by status (VK_OBJMV_PAIRED..)
+    uint32_t skin[SK_N];             // skinned, mode 2 on: by the bone rule's verdict (Rec.skv)
+    uint32_t moving;                 // of them, REC_MOVING
 } TargetCount;
 
 typedef struct {
@@ -283,7 +403,10 @@ typedef struct {
     // and frame_count walks the records), by kind, and by Rec.lost
     TargetCount tc[FRAME_TARGETS];
     uint32_t ntc, tc_full;
-    uint32_t kinds[5], lost[3];
+    uint32_t kinds[KINDS], lost[3];
+    uint32_t shared;                 // its skinned draws whose pairing the shared-partner rule changed (skin_pair)
+    VkObjmvSkin *sc[SK_CHUNKS];      // the bone attributes of its skinned draws (Rec.sk), nsk of them
+    uint32_t nsk;
 } Frame;
 static Frame fr[2];
 static int fi;                       // fr[fi]: the frame being replayed; fr[fi ^ 1]: the one before
@@ -291,6 +414,7 @@ static uint32_t last_id = VK_OBJMV_NONE;
 static int sub_ordered = 1;
 static int sub_live;                 // a temporal upscaler takes the vectors: the store notes this submission's draws
 static uint64_t sub_fence;           // the value the submission being replayed signals
+static uint32_t pal_gen = 1;         // the palette table's entries of this submission and frame (keep_palette)
 
 static Rec *rec_at(const Frame *f, uint32_t id) { return &f->rc[id >> REC_SHIFT][id & (REC_CHUNK - 1)]; }
 
@@ -304,6 +428,33 @@ static const float *keep_bytes(Frame *f, const void *src, uint32_t n) {
     if (!f->bc[f->nbc] && !(f->bc[f->nbc] = plat_aligned_alloc(BYTE_CHUNK, 64))) return NULL;
     f->nbc++, f->boff = 0;
     return keep_bytes(f, src, n);
+}
+
+// The palettes already kept in this submission and frame, so that the draws of one skeleton keep one copy. A later
+// submission may bind the same range with other bytes, and a GPU write in between takes the snapshot's copy away
+// (vk_usnap_drops), so both are part of the entry; a new frame starts again, as a copy lives in its frame's chunks.
+// Entries of another pal_gen are free. A full probe keeps another copy of the same bytes.
+#define PALS 256
+#define PAL_PROBE 8
+static struct { uint64_t addr, drops; const float *m; uint32_t size, gen; } pals[PALS];
+
+static const float *keep_palette(Frame *f, uint64_t addr, uint32_t size, const void *src) {
+    const uint64_t drops = vk_usnap_drops();
+    uint32_t i = (uint32_t)mix(addr, size) & (PALS - 1);
+    for (int k = 0; k < PAL_PROBE; k++, i = (i + 1) & (PALS - 1)) {
+        if (pals[i].gen != pal_gen) {
+            const float *m = keep_bytes(f, src, size);
+            if (m) pals[i].addr = addr, pals[i].size = size, pals[i].drops = drops, pals[i].m = m;
+            if (m) pals[i].gen = pal_gen;
+            return m;
+        }
+        if (pals[i].addr == addr && pals[i].size == size && pals[i].drops == drops) return pals[i].m;
+    }
+    return keep_bytes(f, src, size);
+}
+
+static void pal_next(void) {   // a new submission or frame: the table's entries are free
+    if (!++pal_gen) pal_gen = 1;
 }
 
 static uint64_t key_hash(const Key *k) {
@@ -337,10 +488,7 @@ static KeyEnt *key_find(const Frame *f, uint64_t h, const Key *k, KeySlot **empt
             if (empty) *empty = s;
             return NULL;
         }
-        if (s->tag == tag) {
-            KeyEnt *e = &f->keys[s->idx];
-            if (e->h == h && key_same(&e->k, k)) return e;
-        }
+        if (s->tag == tag && key_same(&f->keys[s->idx].k, k)) return &f->keys[s->idx];
     }
 }
 
@@ -354,9 +502,10 @@ static KeyEnt *key_add(Frame *f, uint64_t h, const Key *k, KeySlot *s) {
         if (!t) return NULL;
         memset(t, 0, (size_t)cap * sizeof *t);
         for (uint32_t j = 0; j < f->kn; j++) {
-            uint32_t i = (uint32_t)f->keys[j].h & (cap - 1);
+            const uint64_t hj = key_hash(&f->keys[j].k);
+            uint32_t i = (uint32_t)hj & (cap - 1);
             while (t[i].tag) i = (i + 1) & (cap - 1);
-            t[i] = (KeySlot){key_tag(f->keys[j].h), j};
+            t[i] = (KeySlot){key_tag(hj), j};
         }
         plat_aligned_free(f->slots);
         f->slots = t, f->scap = cap;
@@ -377,7 +526,7 @@ static KeyEnt *key_add(Frame *f, uint64_t h, const Key *k, KeySlot *s) {
     }
     s->tag = key_tag(h), s->idx = f->kn;
     KeyEnt *e = &f->keys[f->kn++];
-    e->k = *k, e->h = h;
+    e->k = *k;
     return e;
 }
 
@@ -388,7 +537,7 @@ static KeyEnt *key_add(Frame *f, uint64_t h, const Key *k, KeySlot *s) {
 // fetched now.
 static const KeyEnt *key_prev(Frame *f, const Frame *p, uint64_t h, const Key *k) {
     const KeyEnt *e = f->rp < p->kn ? &p->keys[f->rp] : NULL;
-    if (!e || e->h != h || !key_same(&e->k, k)) {
+    if (!e || !key_same(&e->k, k)) {
         e = key_find(p, h, k, NULL);
         if (!e) return NULL;
     }
@@ -404,12 +553,15 @@ static const KeyEnt *key_prev(Frame *f, const Frame *p, uint64_t h, const Key *k
 // parts of the scene from frame to frame).
 typedef struct {
     uint64_t frames, chained;        // frames with scene draws; of them, right after one
-    uint64_t kind[5], no_snap, overflow;
+    uint64_t kind[KINDS], no_snap, overflow;
     uint64_t draws[2], st[2][8];     // [0] the largest target, [1] smaller ones
     uint64_t merged[2];              // of the draws, those vk_objmv_merged noted
     uint64_t kept;                   // bytes kept, summed over the frames
     uint64_t ticks;                  // time in the replay thread's hooks, in the frames that take it (Frame.timed)
     uint64_t timed;                  // of the frames, those
+    uint64_t skin[SK_N];             // skinned draws into targets of the scene's size by the bone rule's verdict (SK_*)
+    uint64_t moving;                 // of them, with a position stream at another address than the partner's
+    uint64_t shared;                 // skinned draws whose pairing the shared-partner rule changed (Frame.shared)
 } Stats;
 static Stats win, run;
 static uint64_t win_from, run_from;  // the window's and the run's first scene frame
@@ -452,14 +604,15 @@ static void stats_log(const Stats *s, const char *what, uint64_t frames) {
     }
     const uint64_t *a = s->st[0], *b = s->st[1];
     rt_log("objmv: %s %llu frames, %llu with scene draws, %llu of them after one; per frame %.0f scene draws (rigid "
-           "%.1f, terrain %.1f, other %.1f, program not known yet %.2f, block not in the snapshot %.2f); into depth "
-           "targets of the scene's size (%ux%u) %.1f draws (%.1f in merged runs): last frame's transform found for "
-           "%.1f (%.2f%%), rejected by the position check %.2f, of another kind or slot %.2f, none found %.2f; into "
-           "smaller targets %.1f draws (%.1f in merged runs): found %.1f (%.2f%%), rejected %.2f, none found %.2f; "
-           "kept %.1f KiB (%.1f for two frames); the store took %.3f ms a frame (timed in one frame of %u)",
+           "%.1f, terrain %.1f, skinned %.1f, other %.1f, program not known yet %.2f, block not in the snapshot %.2f); "
+           "into depth targets of the scene's size (%ux%u) %.1f draws (%.1f in merged runs): last frame's transform "
+           "found for %.1f (%.2f%%), rejected by the position check %.2f, of another kind or slot %.2f, none found "
+           "%.2f; into smaller targets %.1f draws (%.1f in merged runs): found %.1f (%.2f%%), rejected %.2f, none "
+           "found %.2f; kept %.1f KiB (%.1f for two frames); the store took %.3f ms a frame (timed in one frame of %u)",
            what, (unsigned long long)frames, (unsigned long long)s->frames, (unsigned long long)s->chained,
            (double)(s->draws[0] + s->draws[1]) / fn, s->kind[VK_OBJMV_RIGID] / fn, s->kind[VK_OBJMV_TERRAIN] / fn,
-           s->kind[VK_OBJMV_OTHER] / fn, s->kind[VK_OBJMV_UNKNOWN] / fn, s->no_snap / fn,
+           s->kind[VK_OBJMV_SKINNED] / fn, s->kind[VK_OBJMV_OTHER] / fn, s->kind[VK_OBJMV_UNKNOWN] / fn,
+           s->no_snap / fn,
            (unsigned)(scene_target >> 32), (unsigned)(scene_target >> 8 & 0xffffff), s->draws[0] / fn,
            s->merged[0] / fn, a[VK_OBJMV_PAIRED] / fn, pct[0], a[VK_OBJMV_JUMPED] / fn, a[VK_OBJMV_MISMATCH] / fn,
            a[VK_OBJMV_NEW] / fn, s->draws[1] / fn, s->merged[1] / fn, b[VK_OBJMV_PAIRED] / fn, pct[1],
@@ -470,6 +623,16 @@ static void stats_log(const Stats *s, const char *what, uint64_t frames) {
     rt_log("objmv: program table: %u of %u entries claimed, %llu taken again from programs unused for %u frames",
            __atomic_load_n(&progs_used, __ATOMIC_RELAXED), progs_mask + 1,
            (unsigned long long)__atomic_load_n(&progs_taken, __ATOMIC_RELAXED), PROG_STALE);
+    if (vk_objmv_mode < VK_OBJMV_MODE_VECTORS) return;
+    const uint64_t *k = s->skin;
+    rt_log("objmv: %s %llu frames, skinned draws into targets of the scene's size per frame, by the bone rule "
+           "(skin_note): %.1f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s, %.2f %s; %.1f with a position "
+           "stream at another address than in the last frame (morph targets); %llu skinned draws (%.3f a frame) not "
+           "paired with the draw another draw of the frame had as its partner already (the shared-partner rule)",
+           what, (unsigned long long)frames, k[SK_TAKEN] / fn, sk_what[SK_TAKEN], k[SK_NOGEO] / fn, sk_what[SK_NOGEO],
+           k[SK_NOINDEX] / fn, sk_what[SK_NOINDEX], k[SK_LAYOUT] / fn, sk_what[SK_LAYOUT], k[SK_WEIGHTS] / fn,
+           sk_what[SK_WEIGHTS], k[SK_LOADS] / fn, sk_what[SK_LOADS], k[SK_RANGE] / fn, sk_what[SK_RANGE],
+           k[SK_FULL] / fn, sk_what[SK_FULL], s->moving / fn, (unsigned long long)s->shared, s->shared / fn);
 }
 
 // The last complete frame's depth targets (Rec.target: size and colour target count), its draws into each and how
@@ -512,6 +675,7 @@ static void frame_walk(const Frame *c) {
         int t = r->target >> 8 != big >> 8;   // by size: the passes with fewer colour targets too
         win.draws[t]++, win.st[t][r->status]++, win.kind[r->kind]++, win.merged[t] += r->merged;
         win.no_snap += r->lost == 1, win.overflow += r->lost == 2;
+        if (r->skv && !t) win.skin[r->skv - 1]++, win.moving += (r->flags & REC_MOVING) != 0;
         int k = 0;
         while (k < ntg && tg[k].target != r->target) k++;
         if (k == ntg && ntg < TARGETS) tg[ntg++] = (typeof(tg[0])){r->target, 0, 0};
@@ -526,6 +690,7 @@ static void frame_count(const Frame *c) {
     const Frame *p = &fr[fi ^ 1];
     win.frames++, win.kept += c->kept, win.timed += (uint64_t)c->timed;
     win.chained += p->frame && p->frame + 1 == c->frame && !p->bad;
+    win.shared += c->shared;
     if (c->tc_full) {
         frame_walk(c);
         return;
@@ -540,9 +705,13 @@ static void frame_count(const Frame *c) {
         int t = n->target >> 8 != big >> 8;   // by size: the passes with fewer colour targets too
         win.draws[t] += n->draws, win.merged[t] += n->merged;
         for (int s = 0; s < 8; s++) win.st[t][s] += n->st[s];
+        if (!t) {
+            for (int s = 0; s < SK_N; s++) win.skin[s] += n->skin[s];
+            win.moving += n->moving;
+        }
         if (ntg < TARGETS) tg[ntg++] = (typeof(tg[0])){n->target, n->draws, n->st[VK_OBJMV_PAIRED]};
     }
-    for (int k = 0; k < 5; k++) win.kind[k] += c->kinds[k];
+    for (int k = 0; k < KINDS; k++) win.kind[k] += c->kinds[k];
     win.no_snap += c->lost[1], win.overflow += c->lost[2];
 }
 
@@ -555,6 +724,8 @@ static Frame *frame_for(uint64_t f) {
     fi ^= 1;
     c = &fr[fi];
     c->frame = f, c->nrec = 0, c->nbc = 0, c->boff = 0, c->kept = 0, c->kn = 0, c->rp = 0, c->bad = 0;
+    c->shared = 0, c->nsk = 0;
+    pal_next();   // the palettes kept so far are in the frame that ends
     if (c->scap) memset(c->slots, 0, (size_t)c->scap * sizeof *c->slots);
     c->timed = timing = (mix(0, f) & (TIMED_FRAMES - 1)) == 0;
     c->ntc = c->tc_full = 0;
@@ -571,7 +742,11 @@ static void frame_add(Frame *f, Rec *r) {
         else f->tc[f->ntc++] = (TargetCount){.target = r->target};
     }
     r->tgi = (uint8_t)i;
-    if (i != TGI_NONE) f->tc[i].draws++, f->tc[i].st[r->status]++;
+    if (i != TGI_NONE) {
+        TargetCount *n = &f->tc[i];
+        n->draws++, n->st[r->status]++;
+        if (r->skv) n->skin[r->skv - 1]++, n->moving += (r->flags & REC_MOVING) != 0;
+    }
     f->kinds[r->kind]++, f->lost[r->lost]++;
 }
 
@@ -600,6 +775,13 @@ static int objmv_classify(const VkExec *ex, uint32_t ubo, int c4o, uint64_t c4a,
         if (a && n == OBJ_BLOCK) {
             *slot = (uint8_t)s, *addr = a, *size = ROWS;   // rows 0-2
             return s == 7 ? VK_OBJMV_TERRAIN : VK_OBJMV_RIGID;
+        }
+    }
+    if (ubo >> 4 & 1) {
+        bank(ex, 4, c4o, c4a, c4s, &a, &n);
+        if (a && n >= BONE && n <= PALETTE_MAX && n % BONE == 0) {
+            *slot = 4, *addr = a, *size = (uint32_t)n;
+            return VK_OBJMV_SKINNED;
         }
     }
     return VK_OBJMV_OTHER;
@@ -642,7 +824,7 @@ static void geo_note(const VkExec *ex, uint32_t op, const void *payload, VkObjmv
     if (g->inst > 1 || (op != OP_DRAW && g->itype != NVN_INDEX_TYPE_UNSIGNED_SHORT &&
                         g->itype != NVN_INDEX_TYPE_UNSIGNED_INT))
         return;
-    g->op = (uint8_t)op, g->prim = (uint8_t)prim, g->vfmt = (uint8_t)va.fmt;
+    g->op = (uint8_t)op, g->prim = (uint8_t)prim, g->vfmt = (uint8_t)va.fmt, g->dw = (uint8_t)ex->pipe.ds.dw;
     g->vaddr = r->address + va.offset, g->vsize = r->size ? (uint32_t)(r->size - va.offset) : 0;
     g->vstride = vs->stride;
     g->zaddr = (uint64_t)(uintptr_t)ex->rt.depth->mem;
@@ -672,15 +854,231 @@ uint64_t vk_objmv_cam_hash(const float vp[16]) {
     return h;
 }
 
-// Rows 0-2 of a block (vk_objmv.h VkObjmvXform: a 3x4 row-major matrix, 12 floats) hold no NaN and no infinity, read
-// from the exponent bits so that no compiler flag folds the test away. The pass multiplies them (vk_objmv_pass.c mvp).
-static int rows_finite(const float *m) {
-    for (int i = 0; i < 12; i++) {
+// The n floats at m hold no NaN and no infinity, read from the exponent bits so that no compiler flag folds the test
+// away: a rigid or terrain block's rows 0-2 (vk_objmv.h VkObjmvXform, 12 floats) or a skinned draw's palette (12 a
+// bone), which the pass multiplies (vk_objmv_pass.c mvp, objmv_skin.vert). No early exit, so that the loop vectorizes.
+static int floats_finite(const float *m, uint32_t n) {
+    uint32_t bad = 0;
+    for (uint32_t i = 0; i < n; i++) {
         uint32_t w;
         memcpy(&w, &m[i], 4);
-        if ((w & 0x7f800000u) == 0x7f800000u) return 0;
+        bad |= (w & 0x7f800000u) == 0x7f800000u;
     }
+    return !bad;
+}
+
+// ---- skinned draws
+
+static uint32_t attr_fmt(const VkExec *ex, int l) {   // the NVN format of vertex attribute l, 0: none
+    va_st va;
+    memcpy(&va, &ex->pipe.vattr[l], sizeof va);
+    return va.fmt;
+}
+
+// Vertex attribute l as the draw binds it: its NVN format, its stream's address plus the attribute's offset, the bytes
+// of the stream's range from there (0: to the end of its backing) and the stride. 0: none, or read per instance.
+static int attr_range(const VkExec *ex, int l, uint8_t *fmt, uint64_t *addr, uint32_t *size, uint32_t *stride) {
+    va_st va;
+    memcpy(&va, &ex->pipe.vattr[l], sizeof va);
+    if (!va.fmt || va.stream >= 16) return 0;
+    const vs_st *vs = &ex->pipe.vstream[va.stream];
+    const NVNbufferRange *r = &ex->vbuf[va.stream];
+    if (!r->address || vs->divisor || (r->size && r->size <= va.offset)) return 0;
+    *fmt = (uint8_t)va.fmt, *addr = r->address + va.offset, *size = r->size ? (uint32_t)(r->size - va.offset) : 0;
+    *stride = vs->stride;
     return 1;
+}
+
+// Each layout the rule meets, once in the log: the Locations and components read, their formats, the verdict.
+static void skin_log(const VkExec *ex, const ProgEnt *pe, int verdict, int nb) {
+    static uint64_t seen[64];
+    static int nseen;
+    uint64_t h = mix(mix(pe->comp, pe->c4dyn), (uint64_t)verdict);
+    for (int l = 1; l < 16; l++) h = mix(h, pe->comp >> (4 * l) & 15 ? attr_fmt(ex, l) : 0);
+    for (int i = 0; i < nseen; i++)
+        if (seen[i] == h) return;
+    if (nseen == 64) return;
+    seen[nseen++] = h;
+    char line[400];
+    size_t o = 0;
+    for (int l = 1; l < 16 && o < sizeof line - 40; l++) {
+        uint32_t m = pe->comp >> (4 * l) & 15;
+        if (!m) continue;
+        int type = GFX_TYPE_FLOAT;
+        uint32_t f = attr_fmt(ex, l);
+        if (f) vk_vertex_format((int)f, &type);
+        o += (size_t)snprintf(line + o, sizeof line - o, " %d:%s%s%s%s fmt 0x%02x %s", l, m & 1 ? "x" : "",
+                              m & 2 ? "y" : "", m & 4 ? "z" : "", m & 8 ? "w" : "", f,
+                              !f ? "unbound" : type == GFX_TYPE_FLOAT ? "float" : "int");
+    }
+    rt_log("objmv: skinned vertex layout (program serial %llu): Locations read%s; %u palette reads at computed "
+           "offsets; %s%s%d influences", (unsigned long long)pe->serial, o ? line : " none", pe->c4dyn,
+           sk_what[verdict], verdict == SK_TAKEN ? ", " : ", the draw keeps the camera's motion; ", nb);
+}
+
+// The bone rule, from what the vertex stage reads (ProgEnt.comp and .c4dyn, spv_scan) and the draw's vertex formats:
+// - the bone indices are the attributes the shader reads at Locations 1 to 15 that the draw binds with an integer
+//   format, at most two, read from component x on (and the first one whole when there are two): influence k is
+//   component k % 4 of the (k / 4)-th of them, so there are as many influences as components read;
+// - each one's weights are at its Location minus 2, read in the same components, in a float or normalized format; one
+//   influence may have no weight attribute at all (weight 1);
+// - and the shader reads 12 floats of c4 at a computed offset per influence (one 3x4 matrix each).
+// All three must agree, or the draw keeps the camera's motion. In this game the indices are at Locations 6 and 7 and
+// the weights at 4 and 5 (the shaders disassembled for issue #580, and the three counts above, which come from
+// different places). A weight past the shader's count is never read (vertices whose data has one were found), so the
+// count must be the shader's and not the vertex data's.
+//
+// The rule's verdict depends on nothing but ProgEnt.comp, ProgEnt.c4dyn and the formats of the Locations comp reads
+// (an unread Location's format is never looked at), so it is kept by exactly those in a small table (SkinRule); a draw
+// whose layout is there takes it from there. Whether the attributes are bound per vertex (SK_RANGE) depends on the
+// draw's streams, and skin_note asks it every time.
+#define SKIN_RULES 128
+typedef struct {
+    uint64_t comp, fmt[2];           // the key: ProgEnt.comp; the formats of Locations 1-8 and 9-15 read, a byte each
+    uint32_t c4dyn;
+    uint8_t used;
+    uint8_t verdict;                 // SK_TAKEN, or what the rule refused
+    uint8_t na, nb, wone, loc[2];    // index attributes, influences, no weights; the index attributes' Locations
+    uint8_t logged;                  // bit v: skin_log has seen verdict v of this layout
+} SkinRule;
+static SkinRule skin_rules[SKIN_RULES];
+
+static void skin_rule(const VkExec *ex, const ProgEnt *pe, SkinRule *e) {
+    int na = 0, nb = 0, verdict = SK_TAKEN;
+    uint32_t m[2] = {0, 0};
+    e->wone = 0;
+    for (int l = 1; l < 16; l++) {
+        uint32_t c = pe->comp >> (4 * l) & 15;
+        uint32_t f = attr_fmt(ex, l);
+        int type = GFX_TYPE_FLOAT;
+        if (!c || !f) continue;
+        vk_vertex_format((int)f, &type);
+        if (type == GFX_TYPE_FLOAT) continue;
+        if (na == 2 || (c != 1 && c != 3 && c != 7 && c != 15) || (na == 1 && m[0] != 15)) {
+            verdict = SK_LAYOUT;
+            break;
+        }
+        e->loc[na] = (uint8_t)l, m[na++] = c, nb += __builtin_popcount(c);
+    }
+    if (verdict == SK_TAKEN && !na) verdict = SK_NOINDEX;
+    for (int k = 0; k < na && verdict == SK_TAKEN; k++) {
+        int wl = e->loc[k] - 2;
+        uint32_t c = wl >= 1 ? (uint32_t)(pe->comp >> (4 * wl) & 15) : 0, f = wl >= 1 ? attr_fmt(ex, wl) : 0;
+        int type = GFX_TYPE_UINT;
+        if (f) vk_vertex_format((int)f, &type);
+        if (!c && nb == 1) e->wone = 1;
+        else if (c != m[k] || !f || type != GFX_TYPE_FLOAT) verdict = SK_WEIGHTS;
+    }
+    if (verdict == SK_TAKEN && pe->c4dyn != 12u * (uint32_t)nb) verdict = SK_LOADS;
+    e->verdict = (uint8_t)verdict, e->na = (uint8_t)na, e->nb = (uint8_t)nb;
+}
+
+// A skinned draw's bone attributes into a new entry of frame f's side array: its index there, VK_OBJMV_NONE when full.
+static uint32_t skin_add(Frame *f, VkObjmvSkin **out) {
+    const uint32_t i = f->nsk;
+    if (i >= SK_CHUNK * SK_CHUNKS ||
+        (!f->sc[i >> SK_SHIFT] && !(f->sc[i >> SK_SHIFT] = plat_aligned_alloc(SK_CHUNK * sizeof(VkObjmvSkin), 64))))
+        return VK_OBJMV_NONE;
+    f->nsk++;
+    *out = &f->sc[i >> SK_SHIFT][i & (SK_CHUNK - 1)];
+    return i;
+}
+
+// A skinned draw r of frame f (kind VK_OBJMV_SKINNED: a palette of 3x4 bone matrices in c4), whose geometry geo_note
+// noted as for a rigid draw: the bone rule's verdict, and for a draw it takes, g.nb and its attributes (Rec.sk).
+static int skin_note(const VkExec *ex, const ProgEnt *pe, Frame *f, Rec *r) {
+    VkObjmvGeo *g = &r->g;
+    if (!g->ok) return SK_NOGEO;
+    g->ok = 0;
+    uint64_t fmt[2] = {0, 0};
+    for (int l = 1; l < 16; l++)
+        if (pe->comp >> (4 * l) & 15) fmt[(l - 1) >> 3] |= (uint64_t)attr_fmt(ex, l) << (8 * ((l - 1) & 7));
+    SkinRule *e = &skin_rules[mix(mix(mix(pe->comp, pe->c4dyn), fmt[0]), fmt[1]) & (SKIN_RULES - 1)];
+    if (!e->used || e->comp != pe->comp || e->c4dyn != pe->c4dyn || e->fmt[0] != fmt[0] || e->fmt[1] != fmt[1]) {
+        e->comp = pe->comp, e->c4dyn = pe->c4dyn, e->fmt[0] = fmt[0], e->fmt[1] = fmt[1], e->used = 1, e->logged = 0;
+        skin_rule(ex, pe, e);
+    }
+    int verdict = e->verdict;
+    VkObjmvSkin s = {.wone = e->wone, .na = e->na};
+    for (int k = 0; k < e->na && verdict == SK_TAKEN; k++) {
+        if (!attr_range(ex, e->loc[k], &s.ifmt[k], &s.iaddr[k], &s.isize[k], &s.istride[k]) ||
+            (!e->wone && !attr_range(ex, e->loc[k] - 2, &s.wfmt[k], &s.waddr[k], &s.wsize[k], &s.wstride[k])))
+            verdict = SK_RANGE;
+    }
+    if (!(e->logged >> verdict & 1)) e->logged |= (uint8_t)(1u << verdict), skin_log(ex, pe, verdict, e->nb);
+    if (verdict != SK_TAKEN) return verdict;
+    VkObjmvSkin *d;
+    if ((r->sk = skin_add(f, &d)) == VK_OBJMV_NONE) {
+        win.overflow++;
+        return SK_FULL;
+    }
+    *d = s;
+    g->nb = e->nb, g->ok = 1;
+    return SK_TAKEN;
+}
+
+static float dist3(const float a[3], const float b[3]) {
+    return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+// A palette whose partner by rank is out of reach (status VK_OBJMV_JUMPED): the draw of its key in the last frame p
+// within the limit that SPREAD_JUMP describes, the nearest one that no draw of this frame has as its partner yet
+// (REC_TAKEN), becomes its partner. That pairs a character that moved fast, and an instance of a mesh whose rank
+// changed with the right draw. With the one-draw limit (one draw of the key in the last frame, this the first in this
+// one) the key is marked (KeyEnt.back), so that a second draw of the key in the frame takes the pair back (take_back).
+// Returns 1 when the marks changed the result: the nearest draw, marked or not, is another one.
+static int nearest(const Frame *p, KeyEnt *ke, Rec *r, uint32_t rank) {
+    const int one = ke->pone && rank == 0;
+    float lim = JUMP_MAX;
+    const uint32_t nb = r->size / BONE;
+    if (!one && nb) {
+        double s = 0;
+        for (uint32_t b = 0; b < nb; b++)
+            for (int k = 0; k < 3; k++) {
+                double u = (double)r->m[12 * b + 4 * k + 3] - r->pos[k];
+                s += u * u;
+            }
+        lim = fmaxf(JUMP, fminf(JUMP_MAX, SPREAD_JUMP * (float)sqrt(s / nb)));
+    } else if (!one) {
+        lim = JUMP;
+    }
+    float bd = lim, ad = lim;
+    uint32_t best = VK_OBJMV_NONE, any = VK_OBJMV_NONE, n = 0;
+    for (uint32_t j = ke->pfirst; j != VK_OBJMV_NONE && n < NEAREST_MAX; j = rec_at(p, j)->next, n++) {
+        const Rec *q = rec_at(p, j);
+        if (!q->m || q->kind != r->kind || q->size != r->size || q->slot != r->slot) continue;
+        const float d = dist3(r->pos, q->pos);
+        if (d <= ad) ad = d, any = j;
+        if (!(q->flags & REC_TAKEN) && d <= bd) bd = d, best = j;
+    }
+    if (best != VK_OBJMV_NONE) {
+        r->partner = best, r->status = VK_OBJMV_PAIRED;
+        if (one) ke->back = 1;
+    }
+    return best != any;
+}
+
+// The pairing of skinned draw r of frame f, whose partner by rank q in the previous frame p held a palette of the same
+// size (note gave its status by the position check). No draw of p is the partner of two draws of f: nearest looks past
+// any draw that another draw of f has as its partner, so a draw that moved fast or changed places could otherwise take
+// the partner of a draw that comes after it, or one that came before it could have taken its own. So a partner by rank
+// that a draw before r took through nearest is out of reach for r, which then takes the nearest one that is free; and
+// a partner r takes is marked for the draws after it. Counted in Frame.shared where that changed r's pairing.
+static void skin_pair(Frame *f, const Frame *p, KeyEnt *ke, Rec *r, const Rec *q, uint32_t rank) {
+    int changed = 0;
+    if (r->status == VK_OBJMV_PAIRED && q->flags & REC_TAKEN) r->status = VK_OBJMV_JUMPED, changed = 1;
+    if (r->status == VK_OBJMV_JUMPED) changed |= nearest(p, ke, r, rank);
+    if (r->status == VK_OBJMV_PAIRED) rec_at(p, r->partner)->flags |= REC_TAKEN;
+    f->shared += (uint32_t)changed;
+}
+
+// A second draw of key ke in frame f: the first one's pair by the one-draw limit no longer holds (nearest), and it is
+// rejected after all, in its target's counts too.
+static void take_back(Frame *f, KeyEnt *ke) {
+    Rec *r0 = rec_at(f, ke->first);
+    r0->status = VK_OBJMV_JUMPED;
+    if (r0->tgi != TGI_NONE) f->tc[r0->tgi].st[VK_OBJMV_PAIRED]--, f->tc[r0->tgi].st[VK_OBJMV_JUMPED]++;
+    ke->back = 0;
 }
 
 static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o, uint64_t c4a, uint64_t c4s) {
@@ -691,7 +1089,7 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
     if (cam->size != CAM_BLOCK || !cam->addr || !ex->ubo_hi[NVN_SHADER_STAGE_VERTEX] || !rt->depth || rt->n < 1 ||
         !rt->color[0] || rt->depth->d.samples > 1)
         return VK_OBJMV_NONE;
-    // Runs of draws share a program: the last entry first (the table is 1.3 MiB, a cache miss a draw otherwise)
+    // Runs of draws share a program: the last entry first (the table is 1.8 MiB, a cache miss a draw otherwise)
     static ProgEnt *pe_last;
     ProgEnt *pe = pe_last && ex->prog && __atomic_load_n(&pe_last->serial, __ATOMIC_ACQUIRE) == ex->prog->serial
                       ? pe_last
@@ -738,34 +1136,45 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
     KeyEnt *ke = key_find(f, hk, &k, &empty);
     if (ke) {
         rec_at(f, ke->last)->next = id;
+        if (ke->back) take_back(f, ke);   // the key has two draws now: the one-draw limit (nearest) no longer holds
     } else {
         if (!(ke = key_add(f, hk, &k, empty))) {
             win.overflow++;
             return VK_OBJMV_NONE;
         }
         const KeyEnt *pk = prev_ok ? key_prev(f, p, hk, &k) : NULL;
-        ke->first = id, ke->n = 0, ke->cursor = pk ? pk->first : VK_OBJMV_NONE;
+        ke->first = id, ke->n = 0, ke->cursor = ke->pfirst = pk ? pk->first : VK_OBJMV_NONE;
+        ke->pone = pk && pk->n == 1, ke->back = 0;
     }
     ke->last = id;
     const uint32_t rank = ke->n++;
     const int chained = p->frame && prev_ok;
-    if (chained && ke->cursor != VK_OBJMV_NONE) __builtin_prefetch(rec_at(p, ke->cursor));
+    if (chained && ke->cursor != VK_OBJMV_NONE) {
+        const Rec *q = rec_at(p, ke->cursor);
+        __builtin_prefetch(q);
+        // a skinned draw also reads the partner's position stream (REC_MOVING), in the record's other two lines
+        if (kind == VK_OBJMV_SKINNED && vk_objmv_mode >= VK_OBJMV_MODE_VECTORS)
+            __builtin_prefetch(&q->g.vaddr), __builtin_prefetch(&q->g.nb);
+    }
     Rec *r = rec_at(f, id);
     memset(r, 0, sizeof *r);
     r->ibuf = k.ibuf, r->vs = k.vs, r->fs = k.fs, r->target = k.target;
     r->kind = (uint8_t)kind, r->slot = slot, r->addr = addr, r->size = size;
-    r->next = r->partner = VK_OBJMV_NONE, r->rank = rank;
-    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && (kind == VK_OBJMV_RIGID || kind == VK_OBJMV_TERRAIN))
+    r->next = r->partner = r->sk = VK_OBJMV_NONE, r->rank = rank;
+    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS &&
+        (kind == VK_OBJMV_RIGID || kind == VK_OBJMV_TERRAIN || kind == VK_OBJMV_SKINNED)) {
         geo_note(ex, op, payload, &r->g);
+        if (kind == VK_OBJMV_SKINNED) r->skv = (uint8_t)(1 + skin_note(ex, pe, f, r));
+    }
     f->nrec++;
-    // The bytes the draw binds: the snapshot's (size is ROWS whenever it is not 0; objmv_classify alone sets it). A
-    // block with a NaN or an infinity in its rows is not kept, so no pair is made of it on either side and the draw
-    // keeps the camera's motion.
+    // The bytes the draw binds: the snapshot's (objmv_classify sets size: ROWS for a rigid or terrain draw, its palette
+    // for a skinned one). Bytes with a NaN or an infinity are not kept, so no pair is made of them on either side and
+    // the draw keeps the camera's motion.
     if (size) {
         static int told;   // note runs on the replay thread only, as pe_last assumes
         const float *src = vk_usnap_bytes(addr, size);
-        const int finite = src && rows_finite(src);
-        if (finite) r->m = keep_bytes(f, src, size);
+        const int finite = src && floats_finite(src, size / 4);
+        if (finite) r->m = kind == VK_OBJMV_SKINNED ? keep_palette(f, addr, size, src) : keep_bytes(f, src, size);
         r->lost = !src ? 1 : finite && !r->m ? 2 : 0;
         if (src && !finite && !told) {
             told = 1;
@@ -773,8 +1182,13 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
                    "(logged once)");
         }
     }
-    if (r->m)
+    if (r->m && kind == VK_OBJMV_SKINNED) {   // the mean of the bones' translations
+        for (uint32_t b = 0; b < size / BONE; b++)
+            for (int i = 0; i < 3; i++) r->pos[i] += r->m[12 * b + 4 * i + 3];
+        for (int i = 0; i < 3; i++) r->pos[i] /= (float)(size / BONE);
+    } else if (r->m) {
         for (int i = 0; i < 3; i++) r->pos[i] = r->m[4 * i + 3];
+    }
     if (!chained) {
         r->status = VK_OBJMV_NO_PREV;
     } else if (ke->cursor == VK_OBJMV_NONE) {
@@ -791,9 +1205,19 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
             float d2 = 0;
             for (int i = 0; i < 3; i++) d2 += (r->pos[i] - q->pos[i]) * (r->pos[i] - q->pos[i]);
             r->status = d2 <= JUMP * JUMP ? VK_OBJMV_PAIRED : VK_OBJMV_JUMPED;   // a NaN is rejected too
+            if (kind == VK_OBJMV_SKINNED) skin_pair(f, p, ke, r, q, rank);
         }
     }
     if (!r->m && r->status != VK_OBJMV_NO_PREV) r->status = VK_OBJMV_NO_DATA;
+    // A skinned draw whose position stream is not where its partner's was: the game writes each frame's morphed
+    // positions (the faces) into one of two buffers in turn. Guest memory is no record of them: while a frame is
+    // replayed the CPU's bytes of its own stream can already differ from what the GPU draws (measured: by up to 364
+    // pixels), and most of last frame's stream is overwritten by then. So the pass copies the stream on the GPU
+    // (vk_objmv_pass.c, the history) and finds it again next frame through the partner.
+    if (r->g.ok && r->g.nb && r->partner != VK_OBJMV_NONE) {
+        const Rec *q = rec_at(p, r->partner);
+        if (q->g.ok && q->g.nb && q->g.vaddr != r->g.vaddr) r->flags |= REC_MOVING;
+    }
     frame_add(f, r);
     return id;
 }
@@ -839,6 +1263,7 @@ void vk_objmv_merged(const VkExec *ex, const p_draw_idx *d, const uint64_t *addr
 int vk_objmv_submit(int ordered, uint64_t fence) {
     static int told;
     sub_ordered = ordered, sub_fence = fence, cam_vp = NULL;
+    pal_next();   // the palettes kept so far were copied from the last submission's snapshot
     sub_live = vk_temporal_wanted();
     if (!sub_live && !told) {
         told = 1;
@@ -860,6 +1285,20 @@ const VkObjmvGeo *vk_objmv_geo(uint32_t id) {
     if (!vk_objmv_on || id >= f->nrec) return NULL;
     const Rec *r = rec_at(f, id);
     return r->g.ok ? &r->g : NULL;
+}
+
+const VkObjmvSkin *vk_objmv_skin(uint32_t id) {
+    const Frame *f = &fr[fi];
+    if (!vk_objmv_on || id >= f->nrec) return NULL;
+    const Rec *r = rec_at(f, id);
+    return r->sk != VK_OBJMV_NONE ? &f->sc[r->sk >> SK_SHIFT][r->sk & (SK_CHUNK - 1)] : NULL;
+}
+
+uint32_t vk_objmv_moving_partner(uint32_t id) {
+    const Frame *f = &fr[fi];
+    if (!vk_objmv_on || id >= f->nrec) return VK_OBJMV_NONE;
+    const Rec *r = rec_at(f, id);
+    return r->flags & REC_MOVING ? r->partner : VK_OBJMV_NONE;
 }
 
 void vk_objmv_key(uint32_t id, uint64_t *ibuf, uint64_t *vs, uint64_t *fs) {
@@ -933,12 +1372,13 @@ void vk_objmv_init(void) {
         progs_mask = (uint32_t)n - 1;
         rt_log("objmv: the program table uses %ld of its %u entries (DKB_OBJMV_PROGS)", n, PROGS);
     }
-    static const char *const what[] = {"", "the store alone", "the rigid and terrain draws that moved drawn into the "
-                                       "motion vectors", "as 2, and the motion vectors shown in place of the picture",
-                                       "every rigid and terrain draw with a partner drawn into the motion vectors "
-                                       "(the consistency test), shown in place of the picture"};
-    rt_log("objmv: keeping the object transform of each rigid and terrain scene draw for one frame (DKB_OBJMV=%s, "
-           "%s%s)", v, what[m], ab ? ", in the B blocks of DKB_AB only" : "");
+    static const char *const what[] = {"", "the store alone", "the rigid, terrain and skinned draws that moved drawn "
+                                       "into the motion vectors", "as 2, and the motion vectors shown in place of the "
+                                       "picture", "every rigid, terrain and skinned draw with a partner drawn into the "
+                                       "motion vectors (the consistency test), shown in place of the picture"};
+    rt_log("objmv: keeping each scene draw's object transform for one frame (DKB_OBJMV=%s, %s%s): rows 0-2 of rigid "
+           "meshes and terrain, the palettes of skinned meshes", v, what[m],
+           ab ? ", in the B blocks of DKB_AB only" : "");
 }
 
 void vk_objmv_exit_log(void) {
