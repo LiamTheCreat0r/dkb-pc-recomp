@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "host.h"
 #include "vk.h"
 #include "vk_exec.h"
@@ -79,12 +80,12 @@ typedef struct AllocPB {
     uint8_t *backing;
     uint64_t fence;
 } AllocPB;
-static AllocPB alloc_pbs[64];
+static AllocPB alloc_pbs[512];
 static int nalloc_pbs;
 
 static PreBuf *pre_buf_acquire(VkCtx *c, VkDeviceSize min_bytes, int host, uint64_t fence) {
     (void)c;
-    CHECK(nalloc_pbs < 64);
+    CHECK(nalloc_pbs < 512);
     VkDeviceSize want = 4096;
     while (want < min_bytes) want *= 2;
     AllocPB *a = &alloc_pbs[nalloc_pbs++];
@@ -458,10 +459,14 @@ static void test_pre_map_and_telescoping(void) {
     CHECK(pre_raw_only(&wpre_map, &pool, 0x9000, 0xa000));   // a raw-only segment: no snapshot
     CHECK(pre_sealed_next == 3);
     npre_pend = 0;
-    // Submission end (pre_reserve_end): snapshots tag 3 [0x7000, 0x8000), STILL refuses already-submitted tag 0 [0x9000, 0xa000)
+    // Submission end (pre_reserve_end): snapshots tag 3 [0x7000, 0x8000), preserves valid earlier-part snapshots
+    // [0x1000, 0x2000), [0x3000, 0x4000), [0x5000, 0x6000), and STILL refuses already-submitted tag 0 [0x9000, 0xa000)
     // so [0x9000, 0xa000) falls back to a full raw write-back with no snapshot.
     pre_reserve_end(13);
     CHECK(pre_map_covers(&wpre_map, &pool, 0x7000, 0x8000));
+    CHECK(!pre_raw_only(&wpre_map, &pool, 0x1000, 0x2000));
+    CHECK(!pre_raw_only(&wpre_map, &pool, 0x3000, 0x4000));
+    CHECK(!pre_raw_only(&wpre_map, &pool, 0x5000, 0x6000));
     CHECK(pre_raw_only(&wpre_map, &pool, 0x9000, 0xa000));
     CHECK(vk_mem_mirror_pending_for(UINT32_MAX) > 0);
     vk_mem_mirror_part_done(UINT32_MAX);
@@ -808,11 +813,285 @@ static void test_size_zero_ssbo_bounds(void) {
     CHECK(got_note_calls == 1 && got_note_n == ((12ull << 20) | VK_WB_LAZY));
 }
 
+static double now_ms(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+
+static void test_gh582_rawify_and_scale(void) {
+    CHECK(sizeof(MRange) == 32);
+
+    // 1. pre_seg_push coalescing of adjacent raw segments (pb == NULL, poff == 0).
+    reset_pre_state();
+    PoolRec pool = {.kind = POOL_IMPORT, .lo = 0x500000, .size = 0x10000,
+                    .import_lo = 0x500000, .import_hi = 0x510000};
+    MRange r0 = {&pool, 0x0000, 0x4000, 0, 0};
+    pre_cover_ranges(&fake_vk_ctx, &wpre_map, &r0, 1, 1, 30, 0);
+    CHECK(wpre_map.n == 1 && !pre_raw_only(&wpre_map, &pool, 0x0000, 0x4000));
+    MRange raw1 = {&pool, 0x1000, 0x1000, 0, 0};
+    MRange raw2 = {&pool, 0x2000, 0x1000, 0, 0};
+    pre_map_rawify_batch(&wpre_map, &raw1, 1);
+    pre_map_rawify_batch(&wpre_map, &raw2, 1);
+    CHECK(wpre_map.n == 3);
+    CHECK(wpre_map.seg[0].off == 0x0000 && wpre_map.seg[0].size == 0x1000 && wpre_map.seg[0].pb != NULL);
+    CHECK(wpre_map.seg[1].off == 0x1000 && wpre_map.seg[1].size == 0x2000 && wpre_map.seg[1].pb == NULL);
+    CHECK(wpre_map.seg[2].off == 0x3000 && wpre_map.seg[2].size == 0x1000 && wpre_map.seg[2].pb != NULL);
+
+    // 2. pre_map_rawify_batch edge cases:
+    //    (a) empty input and empty map
+    PreMap empty_map = {0};
+    pre_map_rawify_batch(&empty_map, &raw1, 1);
+    CHECK(empty_map.n == 0);
+    pre_map_rawify_batch(&wpre_map, &raw1, 0);
+    CHECK(wpre_map.n == 3);
+
+    //    (b) all-clamped input (mr_normalize yields nmr == 0): must NOT wipe m->n to 0
+    MRange oob = {&pool, 0x20000, 0x1000, 0, 0};
+    pre_map_rawify_batch(&wpre_map, &oob, 1);
+    CHECK(wpre_map.n == 3);
+
+    //    (c) multiple overlapping ranges on a single snapshot segment + poff continuity
+    reset_pre_state();
+    MRange big = {&pool, 0x0000, 0x4000, 0, 0};
+    pre_cover_ranges(&fake_vk_ctx, &wpre_map, &big, 1, 1, 31, 0);
+    CHECK(wpre_map.n == 1);
+    uint64_t base_poff = wpre_map.seg[0].poff;
+    MRange multi[3] = {
+        {&pool, 0x0400, 0x0400, 0, 0},
+        {&pool, 0x1000, 0x0800, 0, 0},
+        {&pool, 0x3000, 0x2000, 0, 0},
+    };
+    pre_map_rawify_batch(&wpre_map, multi, 3);
+    CHECK(wpre_map.n == 6);
+    CHECK(wpre_map.seg[0].off == 0x0000 && wpre_map.seg[0].size == 0x0400 && wpre_map.seg[0].pb != NULL &&
+          wpre_map.seg[0].poff == base_poff);
+    CHECK(wpre_map.seg[1].off == 0x0400 && wpre_map.seg[1].size == 0x0400 && wpre_map.seg[1].pb == NULL);
+    CHECK(wpre_map.seg[2].off == 0x0800 && wpre_map.seg[2].size == 0x0800 && wpre_map.seg[2].pb != NULL &&
+          wpre_map.seg[2].poff == base_poff + 0x0800);
+    CHECK(wpre_map.seg[3].off == 0x1000 && wpre_map.seg[3].size == 0x0800 && wpre_map.seg[3].pb == NULL);
+    CHECK(wpre_map.seg[4].off == 0x1800 && wpre_map.seg[4].size == 0x1800 && wpre_map.seg[4].pb != NULL &&
+          wpre_map.seg[4].poff == base_poff + 0x1800);
+    CHECK(wpre_map.seg[5].off == 0x3000 && wpre_map.seg[5].size == 0x1000 && wpre_map.seg[5].pb == NULL);
+
+    //    (d) already-raw segment followed by non-raw segment under a single mr[mi]
+    reset_pre_state();
+    MRange r_raw = {&pool, 0x0000, 0x1000, 0, 0};
+    MRange r_snap = {&pool, 0x1000, 0x1000, 0, 0};
+    pre_cover_ranges(&fake_vk_ctx, &wpre_map, &r_raw, 1, 1, 32, 1);
+    pre_cover_ranges(&fake_vk_ctx, &wpre_map, &r_snap, 1, 1, 32, 0);
+    CHECK(wpre_map.n == 2 && wpre_map.seg[0].pb == NULL && wpre_map.seg[1].pb != NULL);
+    MRange span = {&pool, 0x0800, 0x1000, 0, 0};
+    pre_map_rawify_batch(&wpre_map, &span, 1);
+    CHECK(wpre_map.n == 2);
+    CHECK(wpre_map.seg[0].off == 0x0000 && wpre_map.seg[0].size == 0x1800 && wpre_map.seg[0].pb == NULL);
+    CHECK(wpre_map.seg[1].off == 0x1800 && wpre_map.seg[1].size == 0x0800 && wpre_map.seg[1].pb != NULL);
+
+    // 3. wb_range_add does not coalesce unscanned bytes onto a pre_scanned == 1 range.
+    reset_pre_state();
+    wb_tag = 0;
+    wb_range_add(&wbl, &nwbl, &cwbl, &pool, 0x1000, 0x1000);
+    pre_walk_writes++;
+    pre_prepare_part(0, 33);
+    vk_mem_mirror_part_done(0);
+    CHECK(nwbl == 1 && wbl[0].pre_scanned == 1);
+    wb_range_add(&wbl, &nwbl, &cwbl, &pool, 0x2000, 0x1000);
+    CHECK(nwbl == 2 && wbl[0].pre_scanned == 1 && wbl[1].pre_scanned == 0);
+    pre_reserve_end(33);
+    CHECK(!pre_raw_only(&wpre_map, &pool, 0x1000, 0x2000));
+    CHECK(pre_raw_only(&wpre_map, &pool, 0x2000, 0x3000));
+
+    // 4. staged_split_own preserves pre_scanned and refuses to coalesce mismatched pre_scanned runs.
+    reset_pre_state();
+    staged_fault = 1;
+    uint8_t cr_pages[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    PoolRec spool = {.kind = POOL_IMPORT, .lo = 0x600000, .size = 0x8000,
+                     .import_lo = 0x600000, .import_hi = 0x608000, .sfeed = 1, .cpu_read = cr_pages};
+    StJob job = {.fence = 34, .sorted = 1};
+    st_cur = &job;
+    fetch_test = 1;
+    stw[nstw++] = (MRange){&spool, 0x0000, 0x1000, 0, 1};
+    stw[nstw++] = (MRange){&spool, 0x1000, 0x1000, 0, 0};
+    stw[nstw++] = (MRange){&spool, 0x2000, 0x1000, 0, 0};
+    staged_split_own();
+    CHECK(nstw == 2);
+    CHECK(stw[0].off == 0x0000 && stw[0].size == 0x1000 && stw[0].pre_scanned == 1);
+    CHECK(stw[1].off == 0x1000 && stw[1].size == 0x2000 && stw[1].pre_scanned == 0);
+    free(job.o);
+    st_cur = NULL;
+    fetch_test = 0;
+
+    // 5. pre_cut_copy + MRange.pre_scanned safety (TOTK_WB_EARLY):
+    //    An earlier-part scanned range [0x0000, 0x2000) has [0x0000, 0x1000) cut out by pre_cut_copy while surviving in
+    //    wbl (pre_scanned == 1, tag 0 < pre_sealed_next). A later tag-1 write [0x0000, 0x1800) must see the cut gap
+    //    [0x0000, 0x1000) covered raw-only (never snapshotted fresh), while the surviving intact snapshot [0x1000, 0x2000)
+    //    stays snapshotted (!pre_raw_only).
+    reset_pre_state();
+    wb_tag = 0;
+    wb_range_add(&wbl, &nwbl, &cwbl, &pool, 0x0000, 0x2000);
+    pre_walk_writes++;
+    pre_prepare_part(0, 35);
+    vk_mem_mirror_part_done(0);
+    CHECK(wbl[0].pre_scanned == 1 && !pre_raw_only(&wpre_map, &pool, 0x0000, 0x2000));
+    MRange cut_r = {&pool, 0x0000, 0x1000, 0, 0};
+    PreMap cut_out = {0};
+    pre_cut_copy(&wpre_map, &cut_r, 1, &cut_out);
+    free(cut_out.seg);
+    CHECK(!pre_map_covers(&wpre_map, &pool, 0x0000, 0x1000));
+    CHECK(pre_map_covers(&wpre_map, &pool, 0x1000, 0x2000));
+    wb_tag = 1;
+    wb_range_add(&wbl, &nwbl, &cwbl, &pool, 0x0000, 0x1800);
+    pre_walk_writes++;
+    pre_reserve_end(35);
+    CHECK(pre_raw_only(&wpre_map, &pool, 0x0000, 0x1000));
+    CHECK(!pre_raw_only(&wpre_map, &pool, 0x1000, 0x2000));
+
+    // 6. Late unscanned staged write on r->cr_flip_sub == msub: vk_mem_mirror_pending_for returns 0 (prologue skipped),
+    //    yet pre_collect_uncovered immediately rawifies the stale spre_map snapshot.
+    reset_pre_state();
+    staged_fault = 1;
+    msub = 7;
+    pre_sealed_next = 1;
+    spool.cr_flip_sub = 0;
+    stw[nstw++] = (MRange){&spool, 0x1000, 0x2000, 1, 0};
+    pre_walk_writes++;
+    CHECK(vk_mem_mirror_pending_for(UINT32_MAX) == 1);
+    pre_prepare_part(UINT32_MAX, 36);
+    CHECK(pre_map_covers(&spre_map, &spool, 0x1000, 0x3000) && !pre_raw_only(&spre_map, &spool, 0x1000, 0x3000));
+    npre_pend = 0;
+    spool.cr_flip_sub = msub;
+    stw[nstw++] = (MRange){&spool, 0x1800, 0x1000, 0, 0};
+    pre_walk_writes++;
+    CHECK(vk_mem_mirror_pending_for(UINT32_MAX) == 0);
+    CHECK(pre_raw_only(&spre_map, &spool, 0x1800, 0x2800));
+    CHECK(!pre_raw_only(&spre_map, &spool, 0x1000, 0x1800));
+    CHECK(!pre_raw_only(&spre_map, &spool, 0x2800, 0x3000));
+    spool.cr_flip_sub = 0;
+
+    // 7. Large-scale 8,192 x 8,192 stress test verifying O(M + K log K) speed and correctness.
+    reset_pre_state();
+    const int N = 8192;
+    const uint64_t STRIDE = 128, SEG_SZ = 64;
+    const uint64_t BIG_SZ = (uint64_t)N * STRIDE;
+    uint8_t *cr_big = malloc((size_t)(BIG_SZ >> 12));
+    CHECK(cr_big != NULL);
+    memset(cr_big, 1, (size_t)(BIG_SZ >> 12));
+    PoolRec big_w = {.kind = POOL_IMPORT, .lo = 0x1000000, .size = BIG_SZ,
+                     .import_lo = 0x1000000, .import_hi = 0x1000000 + BIG_SZ};
+    PoolRec big_s = {.kind = POOL_IMPORT, .lo = 0x2000000, .size = BIG_SZ,
+                     .import_lo = 0x2000000, .import_hi = 0x2000000 + BIG_SZ, .sfeed = 1, .cpu_read = cr_big};
+    staged_fault = 1;
+    wb_tag = 1;
+    for (int i = 0; i < N; i++) {
+        wb_range_add(&wbl, &nwbl, &cwbl, &big_w, (uint64_t)i * STRIDE, SEG_SZ);
+        wb_range_add(&stw, &nstw, &cstw, &big_s, (uint64_t)i * STRIDE, SEG_SZ);
+    }
+    pre_walk_writes += (uint32_t)(2 * N);
+    pre_prepare_part(1, 37);
+    vk_mem_mirror_part_done(1);
+    CHECK(wpre_map.n == N && spre_map.n == N && pre_sealed_next == 2);
+    npre_pend = 0;
+
+    // (a) pre_reserve_end with 8,192 already-scanned earlier-part ranges in both wbl and stw:
+    //     preserves all snapshots and finishes in well under 10 ms.
+    double t0 = now_ms();
+    pre_reserve_end(37);
+    double dt_scanned = now_ms() - t0;
+    CHECK(dt_scanned < 10.0);
+    CHECK(wpre_map.n == N && spre_map.n == N);
+    CHECK(!pre_raw_only(&wpre_map, &big_w, 0, SEG_SZ));
+    CHECK(!pre_raw_only(&wpre_map, &big_w, (uint64_t)(N - 1) * STRIDE, (uint64_t)(N - 1) * STRIDE + SEG_SZ));
+    CHECK(!pre_raw_only(&spre_map, &big_s, 0, SEG_SZ));
+    CHECK(!pre_raw_only(&spre_map, &big_s, (uint64_t)(N - 1) * STRIDE, (uint64_t)(N - 1) * STRIDE + SEG_SZ));
+
+    // (b) pre_reserve_end with 8,192 genuinely late unscanned tag-0 ranges overlapping the first half of each segment:
+    //     turns first 32 B of each segment raw-only, keeps last 32 B snapshotted, and finishes in well under 20 ms.
+    wb_tag = 0;
+    for (int i = 0; i < N; i++) {
+        wb_range_add(&wbl, &nwbl, &cwbl, &big_w, (uint64_t)i * STRIDE, SEG_SZ / 2);
+        wb_range_add(&stw, &nstw, &cstw, &big_s, (uint64_t)i * STRIDE, SEG_SZ / 2);
+    }
+    double t1 = now_ms();
+    pre_reserve_end(38);
+    double dt_late = now_ms() - t1;
+    CHECK(dt_late < 20.0);
+    CHECK(wpre_map.n == 2 * N && spre_map.n == 2 * N);
+    for (int i = 0; i < N; i += 257) {
+        uint64_t off = (uint64_t)i * STRIDE;
+        CHECK(pre_raw_only(&wpre_map, &big_w, off, off + SEG_SZ / 2));
+        CHECK(!pre_raw_only(&wpre_map, &big_w, off + SEG_SZ / 2, off + SEG_SZ));
+        CHECK(pre_raw_only(&spre_map, &big_s, off, off + SEG_SZ / 2));
+        CHECK(!pre_raw_only(&spre_map, &big_s, off + SEG_SZ / 2, off + SEG_SZ));
+    }
+    free(cr_big);
+}
+
+static void test_gh582_scanned_staged_entries(void) {
+    staged_fault = 1;
+    uint8_t cr_all[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    PoolRec pool = {.kind = POOL_IMPORT, .lo = 0x700000, .size = 0x8000,
+                    .import_lo = 0x700000, .import_hi = 0x708000, .sfeed = 1, .cpu_read = cr_all};
+
+    // 1. range_add refuses to grow a scanned entry: a later part's write next to it gets an entry of its own, so the
+    //    sealed part's range is not extended by bytes whose snapshot already holds the earlier part's write.
+    reset_pre_state();
+    pre_sealed_next = 1;
+    range_add(&stw, &nstw, &cstw, &pool, 0x0000, 0x1000);   // tag 0: sealed
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 40);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 1);
+    range_add(&stw, &nstw, &cstw, &pool, 0x1000, 0x1000);
+    CHECK(nstw == 2 && stw[0].size == 0x1000 && stw[1].pre_scanned == 0);
+    pre_walk_writes++;
+    pre_reserve_end(40);
+    CHECK(pre_raw_only(&spre_map, &pool, 0x1000, 0x2000));
+    CHECK(stw[0].size == 0x1000 && stw[0].pre_scanned == 1);
+
+    // 2. A staged page that turns cpu_read after the sealed entry over it was scanned: the scan skipped the page, so
+    //    the entry must stay unscanned and pre_reserve_end makes the snapshot a later part took over it raw.
+    reset_pre_state();
+    uint8_t cr_pg[8] = {0, 1, 1, 1, 1, 1, 1, 1};
+    PoolRec fpool = {.kind = POOL_IMPORT, .lo = 0x800000, .size = 0x8000,
+                     .import_lo = 0x800000, .import_hi = 0x808000, .sfeed = 1, .cpu_read = cr_pg};
+    pre_sealed_next = 1;
+    stw[nstw++] = (MRange){&fpool, 0x0000, 0x1000, 0, 0};   // part 0 wrote page 0 while it was not cpu_read
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 41);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 0);
+    cr_pg[0] = 1;                                            // the page flips; part 1 snapshots it
+    stw[nstw++] = (MRange){&fpool, 0x0000, 0x1000, 1, 0};
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 41);
+    CHECK(pre_map_covers(&spre_map, &fpool, 0x0000, 0x1000) && !pre_raw_only(&spre_map, &fpool, 0x0000, 0x1000));
+    pre_reserve_end(41);
+    CHECK(pre_raw_only(&spre_map, &fpool, 0x0000, 0x1000));
+    CHECK(stw[0].pre_scanned == 1);
+
+    // 3. A recording entry is scanned and keeps its own snapshot; a write next to it from a later part (tag 0 here, then
+    //    the part is sealed) gets an entry of its own and its bytes are written back raw, not hidden by a snapshot.
+    reset_pre_state();
+    pre_sealed_next = 0;
+    wb_tag = 0;
+    wb_range_add(&stw, &nstw, &cstw, &pool, 0x0000, 0x1000);
+    pre_walk_writes++;
+    pre_prepare_part(UINT32_MAX, 42);
+    CHECK(nstw == 1 && stw[0].pre_scanned == 1);
+    CHECK(pre_map_covers(&spre_map, &pool, 0x0000, 0x1000) && !pre_raw_only(&spre_map, &pool, 0x0000, 0x1000));
+    wb_range_add(&stw, &nstw, &cstw, &pool, 0x1000, 0x1000);
+    CHECK(nstw == 2 && stw[0].size == 0x1000);
+    pre_sealed_next = 1;
+    pre_reserve_end(42);
+    CHECK(pre_raw_only(&spre_map, &pool, 0x1000, 0x2000));
+    CHECK(!pre_raw_only(&spre_map, &pool, 0x0000, 0x1000));
+}
+
 int main(void) {
     test_wb_diff_copy_and_pages();
     test_pre_map_and_telescoping();
     test_st_w_merge_scan();
     test_size_zero_ssbo_bounds();
+    test_gh582_rawify_and_scale();
+    test_gh582_scanned_staged_entries();
     reset_pre_state();
     free(mock_staging_buf);
     printf("mirror_wb_diff: %d checks, %d failures\n", checks, failures);
