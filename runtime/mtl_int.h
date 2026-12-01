@@ -127,6 +127,12 @@ void mtl_residency_commit(void);
 int mtl_menu_frame(uint64_t frame, int w, int h, int image_w, int image_h, int scaler, const char **shot);
 void mtl_menu_draw(id<MTL4RenderCommandEncoder> enc, int slot);   // inside the present's pass, after the picture
 
+// ---- mtl_post.m: the present's colour adjustment, window scaling (FSR 1 or the scaling pass) and SMAA, recorded into
+// cb ahead of the present's pass. src's rectangle crop is shown at `to` in the drawable; returns the texture to draw
+// there and its rectangle in rect (src and crop when no pass runs), and sets *scaler as MenuTarget.scaler.
+id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture> src, const int crop[4],
+                               const int to[4], int rect[4], int *scaler);
+
 // ---- mtl_memory.m: NVN pools (GfxBackend.pool_*) and GPU addresses
 typedef struct {
     id<MTLBuffer> buf;

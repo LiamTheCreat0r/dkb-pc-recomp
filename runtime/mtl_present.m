@@ -283,15 +283,10 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
     [g_alloc[slot] reset];
     [g_q waitForDrawable:dr];
     [cb beginCommandBufferWithAllocator:g_alloc[slot]];
-    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
-    rp.colorAttachments[0].texture = dr.texture;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-    id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-    // after every earlier submission of the queue, the game's frame among them
-    [enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
-    int iw = 0, ih = 0, scaled = 0;   // the picture's size and whether the window scales it, for the menu's rows
+    // The picture: the crop of the game's image, fitted to the drawable at `to`; the colour adjustment, window scaling
+    // and SMAA passes (mtl_post.m) may replace it with their result, the rectangle `pr` of `pic`
+    int iw = 0, ih = 0, scaled = 0, to[4] = {0}, pr[4] = {0};   // the picture's size and how it is scaled, for the menu
+    id<MTLTexture> pic = nil;
     if (src && blit_init()) {
         int cw = (int)src.width, ch = (int)src.height, cx = 0, cy = 0;
         if (crop && crop[2] > 0 && crop[3] > 0) {
@@ -300,16 +295,27 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
             if (cx + cw > (int)src.width) cw = (int)src.width - cx;
             if (cy + ch > (int)src.height) ch = (int)src.height - cy;
         }
-        int to[4];
         gfx_fit_rect(cw, ch, (int)dr.texture.width, (int)dr.texture.height, to);
-        iw = cw, ih = ch, scaled = to[2] != cw || to[3] != ch;
+        iw = cw, ih = ch;
+        const int c4[4] = {cx, cy, cw, ch};
+        pic = mtl_post_record(cb, slot, src, c4, to, pr, &scaled);
+    }
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = dr.texture;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    // after every earlier submission of the queue, the game's frame among them
+    [enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+    if (pic) {
         float *r = (float *)g_prect.contents + 4 * slot;
-        r[0] = (float)cx / (float)src.width, r[1] = (float)cy / (float)src.height;
-        r[2] = (float)cw / (float)src.width, r[3] = (float)ch / (float)src.height;
+        r[0] = (float)pr[0] / (float)pic.width, r[1] = (float)pr[1] / (float)pic.height;
+        r[2] = (float)pr[2] / (float)pic.width, r[3] = (float)pr[3] / (float)pic.height;
         [enc setRenderPipelineState:g_blit];
         [enc setViewport:(MTLViewport){to[0], to[1], to[2], to[3], 0, 1}];
         [g_ptab setAddress:g_prect.gpuAddress + 16 * (uint64_t)slot atIndex:0];
-        [g_ptab setTexture:src.gpuResourceID atIndex:0];
+        [g_ptab setTexture:pic.gpuResourceID atIndex:0];
         [g_ptab setSamplerState:g_psamp.gpuResourceID atIndex:0];
         [enc setArgumentTable:g_ptab atStages:MTLRenderStageVertex | MTLRenderStageFragment];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
