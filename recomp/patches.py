@@ -24,7 +24,8 @@ of the 2 MiB-aligned module slot free); the runtime commits it and owns its cont
 (runtime/resolution.c res_init), +56..59 the camera's aspect ratio (runtime/resolution.c res_init, set aspect), +60..63
 the field-of-view factor (runtime/resolution.c res_fov_live, set fov), +0x100..0x113 the Bananza display
 size and aspect (runtime/dkb_wide.c), +0x114..0x117 and +0x11c..0x11f its UI projection divisors, +0x118..0x11b the Bananza 3D scene ratio (runtime/dkb_wide.c), +0x120..0x127 the Bananza 3.2.0 3D image scale
-(runtime/dkb_wide.c dkb_wide_scene), +0x130..0x137 the Bananza handheld frame size (runtime/dkb_wide.c dkb_wide_init),
+(runtime/dkb_wide.c dkb_wide_scene), +0x128..0x12b the Bananza field-of-view factor (runtime/dkb_wide.c
+dkb_wide_fov), +0x130..0x137 the Bananza handheld frame size (runtime/dkb_wide.c dkb_wide_init),
 +0x200..0x24f the five Bananza mouse-camera host dispatch slots
 (runtime/dkb_camera.c), +0x250..0x25f the Bananza 3.2.0 radial blur lifetime slot (runtime/frame_rate.c
 blur_frames), +0x260..0x26f the Bananza damped velocity slot (runtime/frame_rate.c damped_sum), +0x270..0x27f the Bananza

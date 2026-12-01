@@ -14,7 +14,7 @@
 // (slower frames slow the game down, as on the console), no lower bound, so a higher frame-rate cap only changes the
 // pacer (frame_step_cap_ns, DKB_FPS_LIMIT). The set cloth gives hair and cloth the same clock and needs realtime.
 //
-// TotK samples the display time the pacer gives each present (nvnQueuePresentTexture), so the step follows the
+// The sample is the display time the pacer gives each present (nvnQueuePresentTexture), so the step follows the
 // frames as shown, pacing waits included. With the step on, the pacer ignores the game's interval and holds a frame
 // only to the frame limit (nvn_api_obj.c present_period): the controller's 2 or 3 vsyncs would only add latency. The
 // vsync event stays at 60 Hz whatever the limit: the game does not wait for it each frame (1.4.3 shows its title at 144
