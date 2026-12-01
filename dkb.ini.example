@@ -243,8 +243,9 @@
 # tex_uma_host = 1, tex_vram_pressure = 72, vram_headroom = 0, shadow_rate = 8, cubemap_rate = 6, replay_threads = 2).
 # A key you set here wins over it. Read at start.
 # preset = custom
-# auto chooses mip levels for the upscaled size with a temporal upscaler below full scene resolution; amd is AMD's rule
-# for FSR 3.1 and FSR 4, one stop sharper than auto (log2(render / display) - 1.0). Restart to apply.
+# auto chooses mip levels for the upscaled size with a temporal upscaler below full scene resolution; amd is the rule of
+# AMD's FSR documentation, one stop sharper than auto (log2(render / display) - 1.0), applied with any temporal upscaler
+# as auto is. Restart to apply.
 # lod_bias = off
 # Sharpening of the finished picture, 0 (off) to 100, at any window size, the game resolution's size included, and on the
 # game's own HDR picture too. Takes effect at once.

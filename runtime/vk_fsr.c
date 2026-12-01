@@ -57,8 +57,13 @@ static struct {
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     int logged;                    // the last result logged (vk_fsr_record)
 } F;
-// init runs once, from the present's thread (vk_fsr_record) or the replay thread (vk_fsr_rcas, for FSR 3.1)
+// init_lock guards F's passes: init, which runs once from the present's thread (vk_fsr_record) or the replay thread
+// (vk_fsr_rcas, for FSR 3.1), vk_fsr_rcas's reads of F and its recording, and vk_fsr_release. The replay thread records
+// RCAS for FSR 3.1 while the present can release at exit, so the release waits for a recording in progress and the
+// passes are not made again afterwards (released, set once, never cleared: the release is at shutdown only). The lock
+// is a leaf: nothing inside takes another one (bind_pass records through rec_push, which only waits for the ring).
 static PlatMutex init_lock = PLAT_MUTEX_INIT;
+static int released;
 
 static VkPipeline make_pipeline(VkCtx *c, const uint32_t *code, size_t size) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
@@ -110,12 +115,19 @@ static int init(VkCtx *c) {
     return F.ok = 1;
 }
 
-// The passes exist afterwards when the GPU can run them (F.ok); the first caller makes them, the other waits for it.
+// With init_lock held: the passes exist afterwards when the GPU can run them (F.ok) and they have not been released;
+// the first caller makes them.
+static int ensure_locked(VkCtx *c) {
+    if (!F.tried && !released) init(c);
+    return F.ok && !released;
+}
+
+// ensure_locked for a caller that does not hold init_lock: the other caller waits for the first to make them.
 static int ensure(VkCtx *c) {
     plat_mutex_lock(&init_lock);
-    if (!F.tried) init(c);
+    int ok = ensure_locked(c);
     plat_mutex_unlock(&init_lock);
-    return F.ok;
+    return ok;
 }
 
 // The pass for the game's own HDR picture, made at its first use: needs A2B10G10R10 as a storage image
@@ -294,14 +306,19 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
 // RCAS (the sharpening of FSR 1, the pipeline above) on a picture another upscaler made: in (a sampled view) into out
 // (a storage view of an RGBA16F image), both of w x h and in GENERAL, which the caller has made visible to compute
 // reads and writes. sharp is 1..100 as the Sharpness setting (100 sharpens most), mapped to RCAS's stops as
-// vk_fsr_record maps it: (100 - sharp) / 50, so 100 is 0 stops and 1 is 1.98 stops. Records a dispatch and nothing
-// else (the caller adds the barrier that orders the next reader after it); 0 when the passes are not available. The
-// first call makes the passes. Used by vk_fsr3.c vk_fsr3_record (the setting fsr3_sharpness).
+// vk_fsr_record maps it: (100 - sharp) / 50, so 100 is 0 stops and 1 is 1.98 stops. Records a dispatch and nothing else
+// (the caller adds the barrier that orders the next reader after it); 0 when the passes are not available (or are
+// released at exit). The first call makes the passes. Used by vk_fsr3.c vk_fsr3_record (the setting fsr3_sharpness).
 int vk_fsr_rcas(VkCommandBuffer cb, VkImageView in, VkImageView out, uint32_t w, uint32_t h, int sharp) {
-    if (!ensure(vk_ctx()) || !F.rcas) return 0;
+    plat_mutex_lock(&init_lock);   // held through the recording: vk_fsr_release must not tear F down meanwhile
+    if (!ensure_locked(vk_ctx())) {
+        plat_mutex_unlock(&init_lock);
+        return 0;
+    }
     float rcas[8] = {(float)w, (float)h, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
     bind_pass(cb, F.rcas, in, out, rcas);
     vkCmdDispatch(cb, (w + 15) / 16, (h + 15) / 16, 1);
+    plat_mutex_unlock(&init_lock);
     return 1;
 }
 
@@ -318,7 +335,12 @@ void vk_fsr_idle(void) {
 
 void vk_fsr_release(void) {
     VkCtx *c = vk_ctx();
-    if (!c || !F.tried) return;
+    plat_mutex_lock(&init_lock);
+    released = 1;   // first: ensure_locked makes no passes after this
+    if (!c || !F.tried) {
+        plat_mutex_unlock(&init_lock);
+        return;
+    }
     free_images(c);
     for (int i = 0; i < SLOTS; i++)
         if (F.src_view[i]) vkDestroyImageView(c->device, F.src_view[i], NULL);
@@ -330,4 +352,5 @@ void vk_fsr_release(void) {
     if (F.layout) vkDestroyPipelineLayout(c->device, F.layout, NULL);
     if (F.dsl) vkDestroyDescriptorSetLayout(c->device, F.dsl, NULL);
     memset(&F, 0, sizeof F);
+    plat_mutex_unlock(&init_lock);
 }

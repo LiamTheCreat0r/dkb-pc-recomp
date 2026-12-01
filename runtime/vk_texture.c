@@ -2699,11 +2699,11 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
     // DKB_LOD_BIAS = auto or amd (Bananza; read at the first sampler creation): while a temporal upscaler (upscaler =
     // fsr3, fsr4 or dlss) draws from a smaller 3D picture, the same samplers pick their mip level as if the picture had
-    // the upscaler's output size: a bias of -log2(output / render), the rule NVIDIA's DLSS guide and AMD's FSR
-    // documentation give. Without it textures are filtered for the small picture and stay soft after the upscale; the
-    // upscaler's jittered frames resolve the extra detail. The scale is the Render resolution's ratio (scene_res;
-    // dkb_wide.c dkb_scene_ratio), 1.5 for "auto", where the game's dynamic resolution usually sits at two thirds
-    // (docs/dkb-testing.md). The idea of a mip bias that follows the upscaler is OptiScaler's Mipmap Lod Bias override
+    // the upscaler's output size: a bias of -log2(output / render), the rule NVIDIA's DLSS guide gives. Without it
+    // textures are filtered for the small picture and stay soft after the upscale; the upscaler's jittered frames
+    // resolve the extra detail. The scale is the Render resolution's ratio (scene_res; dkb_wide.c dkb_scene_ratio), 1.5
+    // for "auto", where the game's dynamic resolution usually sits at two thirds (docs/dkb-testing.md). The idea of a
+    // mip bias that follows the upscaler is OptiScaler's Mipmap Lod Bias override
     // (https://github.com/optiscaler/OptiScaler, Config.md); no code of it is used. Compare samplers (shadow maps) and
     // samplers that are nearest or without mip levels keep the game's value. The gate is vk_temporal_wanted: the
     // upscaler runs, not just the setting naming it (DLSS without NGX, FSR 4 without AMD's DLLs, which falls back to
@@ -2711,7 +2711,7 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     // the bias is fixed, and so does a change of the upscaler from the menu: the first value stays until a restart.
     // amd is AMD's rule (the FidelityFX SDK documentation of the FSR 3 upscaler, "Mipmap biasing": mipBias =
     // log2(renderResolution / displayResolution) - 1.0), one stop sharper than auto: -1.58 at Quality's 1.5, -1.0 with
-    // no upscale (dlss_mode = dlaa). The same gate as auto.
+    // no upscale (dlss_mode = dlaa). It is applied with any temporal upscaler, DLSS too, with the same gate as auto.
     static float upscale_bias = 1;   // 1: not read yet; else <= 0
     if (upscale_bias > 0) {
         upscale_bias = 0;

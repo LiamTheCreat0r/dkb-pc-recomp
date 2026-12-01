@@ -130,6 +130,7 @@ static struct {
     Img farthest_depth, shading_change, new_locks, spd_mips, farthest_depth_mip1, dilated_motion_vectors, dilated_depth,
         previous_nearest_depth, dilated_reactive_masks, frame_info, spd_atomic, lanczos_lut, default_reactive, output;
     Img sharp;   // output after RCAS (fsr3_sharpness above 0); made with the others, absent while the setting is 0
+    int sharp_new;   // sharp was made alone: vk_fsr3_record gives it its first layout before RCAS writes it
     uint32_t rw, rh, uw, uh;
     // The constants: a ring of slots in one host-visible buffer. A slot is free once the submission that used it is done.
     VkBuffer ubo;
@@ -405,12 +406,19 @@ static int make_pipelines(void) {
 }
 
 // The internal images for an evaluation at these sizes, made again when the sizes change. sharpen: fsr3_sharpness is
-// above 0, so the image RCAS writes is needed too. A change of that (the setting is live) makes the images again, as a
-// change of size does, so FSR 3.1's history starts over once when sharpening goes from 0 to more or back to 0; a change
-// between two values above 0 changes nothing here.
+// above 0, so the image RCAS writes is needed too. When only that differs from the images made, G.sharp alone is made
+// (sharp_new: it needs its first layout, which vk_fsr3_record gives it) or dropped (drop_image defers the destruction
+// until the GPU is done with the image, as for the others), and FSR 3.1's history is kept: toggling sharpening does not
+// restart it.
 static int make_images(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, int sharpen) {
     const int have_sharp = G.sharp.image != VK_NULL_HANDLE;
-    if (G.output.image && G.rw == rw && G.rh == rh && G.uw == uw && G.uh == uh && have_sharp == sharpen) return 1;
+    if (G.output.image && G.rw == rw && G.rh == rh && G.uw == uw && G.uh == uh) {
+        if (have_sharp == sharpen) return 1;
+        if (!sharpen) return drop_image(&G.sharp), 1;
+        if (!make_image(&G.sharp, VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh, 1)) return drop_image(&G.sharp), 0;
+        G.sharp_new = 1;
+        return 1;
+    }
     rw = max_u(1, rw), rh = max_u(1, rh), uw = max_u(1, uw), uh = max_u(1, uh);
     int ok = 1;
     for (int i = 0; i < 2 && ok; i++) {
@@ -440,6 +448,7 @@ static int make_images(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, int s
     if (sharpen) ok = ok && make_image(&G.sharp, VK_FORMAT_R16G16B16A16_SFLOAT, uw, uh, 1);
     else drop_image(&G.sharp);
     G.first = 1;   // new images: their first layout, cleared, the history from nothing
+    G.sharp_new = 0;   // (sharp too, if it was made above: evaluate's first-use path gives it its layout)
     G.lut_uploaded = 0;
     G.parity = 0;
     if (!ok) {
@@ -789,6 +798,19 @@ int vk_fsr3_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
         vk_reactive_show(cb, G.output.view, ov, ow, oh);   // the mask over FSR's picture in its place
     else {
         VkImageView picture = G.output.view;
+        if (sharpness > 0 && G.sharp_new) {   // made alone: its first layout; RCAS writes every pixel, so no clear
+            VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                       .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                       .dstAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
+                                       .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = G.sharp.image,
+                                       .subresourceRange = ALL};
+            VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                                   .pImageMemoryBarriers = &b};
+            vkCmdPipelineBarrier2(cb, &di);
+            G.sharp_new = 0;
+        }
         if (sharpness > 0 && vk_fsr_rcas(cb, G.output.view, G.sharp.view, ow, oh, sharpness)) {
             barrier_mem(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
