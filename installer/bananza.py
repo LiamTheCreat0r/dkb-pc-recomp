@@ -289,16 +289,18 @@ def nup_source(layout, paths, select):
         files = file_list(romfs)
         if not files:
             raise InstallError('dkb.romfs_empty', path=f'{path} (romfs)')
+        compressed = any(container.files[i][5] for i in exefs.values()) or any(container.files[i][5] for _, i in romfs)
         aoc = []
         for index, pkg in tool.aoc_packs(container):
             try:
                 entries = tool.packed_entries(tool.merged_entries(container, [pkg], 'romfs'))
-                aoc.append((index, digest(file_list(entries))))
+                fingerprint = digest(file_list(entries))
+                compressed = compressed or any(container.files[i][5] for _, i in entries)
+                aoc.append((index, fingerprint))
             except (tool.NupError, ValueError):
                 # write_aoc reports and skips unreadable add-ons during extraction.
                 continue
         aoc_source_sha256 = digest(aoc) if aoc else None
-        compressed = any(container.files[i][5] for i in (*exefs.values(), *(idx for _, idx in romfs)))
     except tool.NupError as e:
         raise InstallError('dkb.nup_invalid', path=str(path), detail=str(e)) from None
     finally:
