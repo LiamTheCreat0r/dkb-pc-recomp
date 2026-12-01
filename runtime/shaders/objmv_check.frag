@@ -4,6 +4,7 @@
 // relative difference (the float's top 20 bits, which keep its order) and the draw's number in the low 12 bits, by an
 // atomic minimum. Round 1 writes the vector of that fragment alone, when the difference is within the tolerance, so
 // that the readback can tell for every pixel which draw it shows, how well its depth matched and what vector it got.
+const float MV_MAX = 16384.0;
 layout(location = 0) in vec4 last;
 layout(location = 0) out vec2 mv;
 layout(binding = 0) uniform sampler2D depth;
@@ -32,8 +33,12 @@ void main() {
         imageAtomicMin(best, p, key);
         discard;
     }
-    if (imageLoad(best, p).r != key || !(rel <= pc.a.z) || last.w <= 1e-6) discard;
+    if (imageLoad(best, p).r != key || !(rel <= pc.a.z) || !(last.w > 1e-6)) discard;
     vec2 cur = gl_FragCoord.xy - pc.a.xy;
     vec2 n = last.xy / last.w;
     mv = vec2(pc.vp.x + (n.x + 1.0) * 0.5 * pc.vp.z, pc.vp.y + (1.0 - n.y) * 0.5 * pc.vp.w) - cur;
+    // A component that is not finite (a NaN or an infinity in a matrix or a position) keeps the camera's vector; a
+    // finite one is clamped to MV_MAX, past any render size and within R16F's 65504 (a tiny last.w overflows it)
+    if (any(equal(floatBitsToUint(mv) & 0x7f800000u, uvec2(0x7f800000u)))) discard;
+    mv = clamp(mv, vec2(-MV_MAX), vec2(MV_MAX));
 }

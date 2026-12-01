@@ -114,10 +114,12 @@ characters keep the camera's vectors. `1` keeps the matrices without drawing any
 also shows the vector image as colours in place of the picture (the hue is the direction, the brightness the length,
 black no motion), `4` draws every rigid and terrain draw with a partner, moved or not (a consistency test: a still
 object must get the camera's vector), and `ab` is `2` with the pass drawn in the B blocks of `DKB_AB` only, to compare
-its cost within one run. With `0` nothing of it is made, kept or run, and the camera's vectors are as before. `dkb.log`
-has `objmv:` lines every 1800 frames and at exit: the store's draws, pairs and time on the replay thread, and the
-pass's draws a frame and its recording and GPU time; at exit also the pipelines the pass made (one per position format:
-every draw measured had RGB32F positions).
+its cost within one run. With `0` nothing of it is made, kept or run, and the camera's vectors are as before. Without a
+temporal upscaler (`dlss`, `fsr3` or `fsr4`) the store notes no draw and the snapshot keeps no copy of the object
+blocks, and `dkb.log` says so once ("objmv: no temporal upscaler ... the store notes no draw until one does"). `dkb.log`
+has `objmv:` lines every 1800 frames and at exit: the store's draws, pairs and time on the replay thread, and the pass's
+draws a frame and its recording and GPU time; at exit also the pipelines the pass made (one per position format: every
+draw measured had RGB32F positions).
 
 ## FSR 3.1 instead (`upscaler = fsr3`, issue #270)
 

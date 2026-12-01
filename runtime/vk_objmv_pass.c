@@ -517,11 +517,52 @@ static int resolve(uint64_t addr, uint64_t size, VkBuffer *b, VkDeviceSize *o, V
     return 1;
 }
 
+// The size in bytes of an attribute in one of the float formats vk_pipeline.c vk_vertex_format returns for
+// GFX_TYPE_FLOAT (its table, and the 4-component formats it widens the 3-component 8- and 16-bit ones to); 0 for any
+// other format.
+static uint32_t attr_bytes(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_USCALED: case VK_FORMAT_R8_SSCALED:
+        return 1;
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_USCALED: case VK_FORMAT_R8G8_SSCALED:
+    case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_USCALED:
+    case VK_FORMAT_R16_SSCALED:
+        return 2;
+    case VK_FORMAT_R8G8B8_UNORM: case VK_FORMAT_R8G8B8_SNORM: case VK_FORMAT_R8G8B8_USCALED:
+    case VK_FORMAT_R8G8B8_SSCALED:
+        return 3;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_USCALED:
+    case VK_FORMAT_R8G8B8A8_SSCALED: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_USCALED:
+    case VK_FORMAT_R16G16_SSCALED: case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_A2B10G10R10_SNORM_PACK32: case VK_FORMAT_A2B10G10R10_USCALED_PACK32:
+    case VK_FORMAT_A2B10G10R10_SSCALED_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+        return 4;
+    case VK_FORMAT_R16G16B16_SFLOAT: case VK_FORMAT_R16G16B16_UNORM: case VK_FORMAT_R16G16B16_SNORM:
+    case VK_FORMAT_R16G16B16_USCALED: case VK_FORMAT_R16G16B16_SSCALED:
+        return 6;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM:
+    case VK_FORMAT_R16G16B16A16_USCALED: case VK_FORMAT_R16G16B16A16_SSCALED: case VK_FORMAT_R32G32_SFLOAT:
+        return 8;
+    case VK_FORMAT_R32G32B32_SFLOAT:
+        return 12;
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
 // The draw's buffers and pipeline, its matrices into it->pc; 0 when it cannot be drawn.
 static int item_make(Item *it, const VkObjmvGeo *g, int check) {
     int type = GFX_TYPE_FLOAT;
     VkFormat f = vk_vertex_format(g->vfmt, &type);
     if (f == VK_FORMAT_UNDEFINED || type != GFX_TYPE_FLOAT) return 0;
+    // A stride is 0 or at least the attribute's extent (VUID-vkCmdBindVertexBuffers2-pStrides-06209), and the position
+    // is at offset 0 of its binding, so its extent is the format's size. A stride of 0 would draw every vertex at one
+    // place, and a format of unknown size is refused with the rest.
+    const uint32_t ab = attr_bytes(f);
+    if (!ab || g->vstride < ab) return 0;
     VkDeviceSize avail;
     if (!resolve(g->vaddr, 1, &it->vb, &it->vo, &avail)) return 0;
     it->vsz = g->vsize && g->vsize < avail ? g->vsize : avail;
@@ -704,7 +745,9 @@ void vk_objmv_pass(VkCommandBuffer cb, const VkTemporalIn *t, const double prev_
     if (reading) {
         copy_out(cb, t->mv_image, job->buf, 4ull * w * h, w, h);
         copy_out(cb, best, job->buf, 8ull * w * h, w, h);
-        if ((z->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+        // Only level 0: w and h are its size, and the reader keeps its w x h layout (a smaller extent at a higher level
+        // would pack the rows narrower). No draw is taken at a higher level anyway (g->zw, g->zh against w, h).
+        if (level == 0 && (z->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
             (z->format == VK_FORMAT_D32_SFLOAT || z->format == VK_FORMAT_D32_SFLOAT_S8_UINT)) {
             VkBufferImageCopy r = {.bufferOffset = 12ull * w * h,
                                    .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, level, layer, 1},

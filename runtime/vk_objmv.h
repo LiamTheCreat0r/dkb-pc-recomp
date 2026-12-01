@@ -76,10 +76,12 @@ typedef struct {
 } VkObjmvDraw;
 
 void vk_objmv_init(void);
-// The replay thread, at the start of a submission's walk. ordered 0: helper threads of DKB_REPLAY_PAR translate parts
-// of it, whose draws the replay thread does not see, so the store leaves that submission's frame out. fence: the value
-// the submission signals (the motion pass's readbacks wait for it).
-void vk_objmv_submit(int ordered, uint64_t fence);
+// The replay thread, at the start of a submission's recording, before its snapshot copies, on every path (the work
+// callbacks' too). ordered 0: helper threads of DKB_REPLAY_PAR translate parts of it, whose draws the replay thread
+// does not see, so the store leaves that submission's frame out. fence: the value the submission signals (the motion
+// pass's readbacks wait for it). Returns whether the store notes this submission's draws: only with a temporal
+// upscaler.
+int vk_objmv_submit(int ordered, uint64_t fence);
 // The replay thread, at a draw op (OP_DRAW, OP_DRAW_IDX, OP_DRAW_IDX_IND) in the submission's order, with ex as of that
 // draw: where vk_exec.c collects a sliced pass's draws and where vk_exec_draw.c op_draw_impl replays the others.
 // Returns the draw's id in its frame, or VK_OBJMV_NONE when it is not a scene draw.

@@ -2541,7 +2541,8 @@ static int par_take(VkExec *ex, const op_hdr *h, const void *a) {
         // the slice later skips (a pipeline still building) may note it, with the same targets and camera.
         if (!PC.dlss_done && ex->depth.image && vk_temporal_wanted())
             PC.dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
-        if (vk_objmv_on) vk_objmv_draw(ex, h->op, a);   // DKB_OBJMV notes the slices' draws here, in draw order
+        // DKB_OBJMV notes the slices' draws here, in draw order
+        if (__builtin_expect(vk_objmv_on, 0)) vk_objmv_draw(ex, h->op, a);
         break;
     default:
         return 0;
@@ -3692,23 +3693,26 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     npiece = 0;   // par_piece_key counts the pieces of each target set per submission
     x_here = 1;
     int memory = n || work;
+    // Shadow storage notes every GPU write at record time, in order: no helper there.
+    // Sliced passes and helper runs both record a submission's draws on other threads, from other copies of the
+    // draw path's state: with DKB_REPLAY_THREADS set, the helpers of DKB_REPLAY_PAR take no run.
+    int par = !work && vk_spec_on() && !vk_mem_shadow_on() && !par_threads();
+    // DKB_OBJMV (vk_objmv.c vk_objmv_submit), on every path, the work callbacks' too: it forgets the camera hash before
+    // this submission's snapshot copies, and the store and the mirror of the object blocks run only with a temporal
+    // upscaler. A part recorded by a helper has its draws seen out of order: the frame is left out.
+    const int objmv = vk_objmv_on && vk_objmv_submit(!par, fence);
     if (memory) {
         wb_tag_walk = 0;
         vk_mem_wb_tag(0);
         // Cached copies of the c4 blocks for draw merge; for DKB_OBJMV also of the camera and object blocks
         // its store reads (vk_usnap.c cpu_reads)
-        vk_usnap_cpu_reads(!n ? 0 : vk_objmv_on ? 2 : vk_exec_draw_merge_on());
+        vk_usnap_cpu_reads(!n ? 0 : objmv ? 2 : vk_exec_draw_merge_on());
         vk_mem_mirror_begin();
         vk_usnap_begin(handles, n, fence);
     }
     P.next = NULL;
     if (work) work(ex, context);
     else {
-        // Shadow storage notes every GPU write at record time, in order: no helper there.
-        // Sliced passes and helper runs both record a submission's draws on other threads, from other copies of the
-        // draw path's state: with DKB_REPLAY_THREADS set, the helpers of DKB_REPLAY_PAR take no run.
-        int par = vk_spec_on() && !vk_mem_shadow_on() && !par_threads();
-        if (vk_objmv_on) vk_objmv_submit(!par, fence);   // helper parts' draws are not seen in order: frame left out
         if (vk_spec_on() && par_mode > 0) {
             static int told;
             if (!told++) rt_log("vk: passes are recorded on several threads (DKB_REPLAY_THREADS): the helper threads of DKB_REPLAY_PAR take no run");
