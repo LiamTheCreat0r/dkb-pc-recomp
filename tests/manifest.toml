@@ -287,6 +287,13 @@ area = "gfx"
 cmd = ["{python}", "tests/mirror_wb_diff_test.py", "--cc", "{cc}", "--deps", "{deps}", "--spirv-val", "{spirv_val}", "--out", "{out}"]
 
 [[test]]
+name = "shadow-writeback"
+tier = 1
+area = "gfx"
+paths = ["runtime/vk_memory.c", "runtime/nvn_pool_index.h", "tests/shadow_writeback_test.py"]
+cmd = ["{python}", "tests/shadow_writeback_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+
+[[test]]
 name = "commit-later-lock"
 tier = 1
 area = "os"
