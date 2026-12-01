@@ -53,7 +53,7 @@ void vk_usnap_end(uint64_t f) { (void)f; }
 void vk_usnap_cpu_reads(int on) { (void)on; }
 int vk_objmv_on;   // DKB_OBJMV (vk_objmv.h), off as by default: record_impl's hooks do nothing
 void vk_objmv_init(void) {}
-void vk_objmv_submit(int ordered, uint64_t f) { (void)ordered; (void)f; }
+int vk_objmv_submit(int ordered, uint64_t f) { return (void)ordered, (void)f, 0; }
 int vk_exec_draw_merge_on(void) { return 0; }
 uint64_t perf_ph_begin_cpu(void) { return 0; }   // perf.c's replay parts (DKB_TRACE=perf), off here
 void perf_ph_end(int part, uint64_t t0) { (void)part; (void)t0; }

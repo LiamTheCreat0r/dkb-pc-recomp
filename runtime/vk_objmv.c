@@ -182,7 +182,11 @@ static ProgEnt *prog_ent(const prog_t *p) {
 // (runs of draws share a program) or one probe of the table.
 void vk_objmv_note_info(const prog_t *prog, const VkPipeInfo *info) {
     static _Thread_local ProgEnt *last;
-    if (last && prog && last->serial == prog->serial) {   // its PE_INFO is set: last is only kept then
+    // Both loads are acquire: prog_ent's stale takeover clears state and then stores the new program's serial, so a
+    // thread whose last is that entry can match the new serial while PE_INFO is still clear. Then it takes the slow
+    // path, which sets PE_INFO.
+    if (last && prog && __atomic_load_n(&last->serial, __ATOMIC_ACQUIRE) == prog->serial &&
+        (__atomic_load_n(&last->state, __ATOMIC_ACQUIRE) & PE_INFO)) {
         prog_touch(last);
         return;
     }
@@ -285,6 +289,7 @@ static Frame fr[2];
 static int fi;                       // fr[fi]: the frame being replayed; fr[fi ^ 1]: the one before
 static uint32_t last_id = VK_OBJMV_NONE;
 static int sub_ordered = 1;
+static int sub_live;                 // a temporal upscaler takes the vectors: the store notes this submission's draws
 static uint64_t sub_fence;           // the value the submission being replayed signals
 
 static Rec *rec_at(const Frame *f, uint32_t id) { return &f->rc[id >> REC_SHIFT][id & (REC_CHUNK - 1)]; }
@@ -603,8 +608,9 @@ static int objmv_classify(const VkExec *ex, uint32_t ubo, int c4o, uint64_t c4a,
 // The last camera hash geo_note took and the snapshot bytes it took it of. vk_usnap.c usnap_begin writes a
 // submission's copies before its walk and nothing writes them until the next submission's (a GPU write over a block
 // drops the copy, so that vk_usnap_bytes no longer hands it out, and leaves its bytes), so within one submission the
-// same pointer has the same bytes and the same hash. vk_objmv_submit, which vk_exec.c record_impl calls after
-// vk_usnap_begin and before the walk of each submission, forgets it: the next copies may reuse the memory.
+// same pointer has the same bytes and the same hash. vk_objmv_submit, which vk_exec.c record_impl calls before the
+// snapshot copies of each submission, on every path (the work callbacks' too), forgets it: the next copies may reuse
+// the memory.
 static const float *cam_vp;
 static uint64_t cam_hash;
 
@@ -666,6 +672,17 @@ uint64_t vk_objmv_cam_hash(const float vp[16]) {
     return h;
 }
 
+// Rows 0-2 of a block (vk_objmv.h VkObjmvXform: a 3x4 row-major matrix, 12 floats) hold no NaN and no infinity, read
+// from the exponent bits so that no compiler flag folds the test away. The pass multiplies them (vk_objmv_pass.c mvp).
+static int rows_finite(const float *m) {
+    for (int i = 0; i < 12; i++) {
+        uint32_t w;
+        memcpy(&w, &m[i], 4);
+        if ((w & 0x7f800000u) == 0x7f800000u) return 0;
+    }
+    return 1;
+}
+
 static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o, uint64_t c4a, uint64_t c4s) {
     // A scene pass, and the camera block bound at c3 (ubo[vertex][0]); what the shader reads comes below. The fields of
     // ex first, the depth target's sample count (behind a pointer) last.
@@ -676,7 +693,9 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
         return VK_OBJMV_NONE;
     // Runs of draws share a program: the last entry first (the table is 1.3 MiB, a cache miss a draw otherwise)
     static ProgEnt *pe_last;
-    ProgEnt *pe = pe_last && ex->prog && pe_last->serial == ex->prog->serial ? pe_last : (pe_last = prog_ent(ex->prog));
+    ProgEnt *pe = pe_last && ex->prog && __atomic_load_n(&pe_last->serial, __ATOMIC_ACQUIRE) == ex->prog->serial
+                      ? pe_last
+                      : (pe_last = prog_ent(ex->prog));
     if (!pe) return VK_OBJMV_NONE;
     prog_touch(pe);   // (prog_ent touched it too when it looked it up: once a frame either way)
     uint32_t st = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE);
@@ -739,11 +758,20 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
     if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS && (kind == VK_OBJMV_RIGID || kind == VK_OBJMV_TERRAIN))
         geo_note(ex, op, payload, &r->g);
     f->nrec++;
-    // The bytes the draw binds: the snapshot's
+    // The bytes the draw binds: the snapshot's (size is ROWS whenever it is not 0; objmv_classify alone sets it). A
+    // block with a NaN or an infinity in its rows is not kept, so no pair is made of it on either side and the draw
+    // keeps the camera's motion.
     if (size) {
-        const void *src = vk_usnap_bytes(addr, size);
-        if (src) r->m = keep_bytes(f, src, size);
-        r->lost = !src ? 1 : !r->m ? 2 : 0;
+        static int told;   // note runs on the replay thread only, as pe_last assumes
+        const float *src = vk_usnap_bytes(addr, size);
+        const int finite = src && rows_finite(src);
+        if (finite) r->m = keep_bytes(f, src, size);
+        r->lost = !src ? 1 : finite && !r->m ? 2 : 0;
+        if (src && !finite && !told) {
+            told = 1;
+            rt_log("objmv: a draw's object matrix holds a NaN or an infinity: such draws keep the camera's motion "
+                   "(logged once)");
+        }
     }
     if (r->m)
         for (int i = 0; i < 3; i++) r->pos[i] = r->m[4 * i + 3];
@@ -771,6 +799,7 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
 }
 
 uint32_t vk_objmv_draw(const VkExec *ex, uint32_t op, const void *payload) {
+    if (!sub_live) return last_id = VK_OBJMV_NONE;
     if (!timing) return last_id = note(ex, op, payload, 0, 0, 0);
     uint64_t t0 = ticks_now();
     last_id = note(ex, op, payload, 0, 0, 0);
@@ -781,8 +810,9 @@ uint32_t vk_objmv_draw(const VkExec *ex, uint32_t op, const void *payload) {
 // Marks draw id of the frame being replayed as drawn in a merged run, and counts it into its target's counts once.
 static void mark_merged(uint32_t id) {
     Frame *f = &fr[fi];
+    if (id >= f->nrec) return;
     Rec *r = rec_at(f, id);
-    if (id < f->nrec && !r->merged && r->tgi != TGI_NONE) f->tc[r->tgi].merged++;
+    if (!r->merged && r->tgi != TGI_NONE) f->tc[r->tgi].merged++;
     r->merged = 1;
 }
 
@@ -796,6 +826,7 @@ static void merged_run(const VkExec *ex, const p_draw_idx *d, const uint64_t *ad
 }
 
 void vk_objmv_merged(const VkExec *ex, const p_draw_idx *d, const uint64_t *addr, const uint32_t *size, int n) {
+    if (!sub_live) return;
     if (!timing) {
         merged_run(ex, d, addr, size, n);
         return;
@@ -805,7 +836,17 @@ void vk_objmv_merged(const VkExec *ex, const p_draw_idx *d, const uint64_t *addr
     win.ticks += ticks_now() - t0;
 }
 
-void vk_objmv_submit(int ordered, uint64_t fence) { sub_ordered = ordered, sub_fence = fence, cam_vp = NULL; }
+int vk_objmv_submit(int ordered, uint64_t fence) {
+    static int told;
+    sub_ordered = ordered, sub_fence = fence, cam_vp = NULL;
+    sub_live = vk_temporal_wanted();
+    if (!sub_live && !told) {
+        told = 1;
+        rt_log("objmv: no temporal upscaler (upscaler = dlss, fsr3 or fsr4) takes the motion vectors: the store notes "
+               "no draw until one does (logged once)");
+    }
+    return sub_live;
+}
 
 uint64_t vk_objmv_fence(void) { return sub_fence; }
 
