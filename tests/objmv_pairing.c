@@ -62,6 +62,15 @@ static void skin(float x) { draw(x, BONE, 0); }
 // Leave one previous draw at the origin, with a frame gap between cases.
 static void one(void) { gfx_counters.frames++; frame(); skin(0); frame(); }
 
+// Supply a moving stream for a paired synthetic palette; the fixture has no vertex buffers.
+static void moving(uint32_t id) {
+    Frame *f = &fr[fi];
+    Rec *r = rec_at(f, id);
+    CHECK(r->skv && r->tgi != TGI_NONE && !(r->flags & REC_MOVING));
+    r->flags |= REC_MOVING;
+    f->tc[r->tgi].moving++;
+}
+
 static void expect_at(int line, uint32_t id, int status, uint32_t partner) {
     VkObjmvDraw d;
     VkObjmvXform now, prev;
@@ -90,9 +99,15 @@ int main(void) {
     one();
     skin(2);
     expect(0, VK_OBJMV_PAIRED, 0);
+    moving(0);
+    CHECK(vk_objmv_moving_partner(0) == 0);
     rec_at(&fr[fi ^ 1], 0)->flags |= REC_MOVING;
     skin(0.25f); skin(0.1f);
     expect(0, VK_OBJMV_JUMPED, VK_OBJMV_NONE);
+    VkObjmvDraw released;
+    CHECK(vk_objmv_get(0, &released) && !released.prev.m && !released.prev.size);
+    CHECK(rec_at(&fr[fi], 0)->partner == VK_OBJMV_NONE && !(rec_at(&fr[fi], 0)->flags & REC_MOVING));
+    CHECK(vk_objmv_moving_partner(0) == VK_OBJMV_NONE && fr[fi].tc[0].moving == 0);
     expect(1, VK_OBJMV_PAIRED, 0);
     expect(2, VK_OBJMV_NEW, VK_OBJMV_NONE);
     CHECK(rec_at(&fr[fi ^ 1], 0)->flags == (REC_MOVING | REC_TAKEN));
@@ -106,9 +121,11 @@ int main(void) {
 
     one();
     skin(2);
+    moving(0);
     CHECK(vk_objmv_frame_draws(gfx_counters.frames + 1) == 1);
     skin(0.25f);
     expect(0, VK_OBJMV_PAIRED, 0);
+    CHECK(vk_objmv_moving_partner(0) == 0 && fr[fi].tc[0].moving == 1);
     expect(1, VK_OBJMV_NEW, VK_OBJMV_NONE);
 
     one();
