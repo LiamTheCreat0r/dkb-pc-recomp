@@ -94,7 +94,7 @@ typedef struct {
     int64_t due[FG_MAX_MULT];
     uint32_t w, h;
     VkFormat fmt;               // the images' format (HIST_FMT or HIST_FMT_PQ), which vk_present_image shows them as
-    uint64_t frame_no;          // the game frame for the thumbnails and the dump (vk_thumbs_frame), 0 none
+    uint64_t frame_no;          // the game frame for the thumbnails and the dump, 0 none
     uint64_t antilag;           // the game frame's AMD Anti-Lag 2 index (vk_antilag.c), 0 none
     int busy;                   // made and not yet all shown (D.mu)
 } Set;
@@ -530,8 +530,7 @@ static void display_main(void *arg) {
         const int timed = st->timed, shown = st->n;
         // The frame that stands for the game's: its own when the set shows it, else the set's last frame, the one nearest
         // it (Auto shows the game's frame only when a refresh falls on it). It names the flight thumbnail
-        // (vk_thumbs_frame) and, like the game's own frame, is never left out for a waiting set, so no set loses its thumbnail;
-        // only a present timeout drops it (the break below).
+        // and, like the game's own frame, is never left out for a waiting set.
         int tag = shown - 1;
         for (int k = 0; k < shown; k++)
             if (st->game[k]) tag = k;
@@ -559,13 +558,10 @@ static void display_main(void *arg) {
             plat_mutex_lock(&D.mu);   // g_pl, then D.mu: the release's order
             const int live = !D.dead && gen == D.gen;
             plat_mutex_unlock(&D.mu);
-            int pr = 1;
+            int pr = 0;
             if (live) {
-                if (k == tag && st->frame_no) vk_thumbs_frame(st->frame_no);
-                // AMD Anti-Lag 2: only the game's own frame of the set has a present stage, not the made ones; the set
-                // keeps the game frame's index from when it was recorded
-                if (st->game[k]) vk_antilag_present(st->antilag);
-                pr = vk_present_image_held(st->frame[k].img, VK_IMAGE_LAYOUT_GENERAL, st->fmt, (int)st->w, (int)st->h, NULL);
+                pr = vk_present_image_held(st->frame[k].img, VK_IMAGE_LAYOUT_GENERAL, st->fmt, (int)st->w, (int)st->h,
+                                           NULL, k == tag ? st->frame_no : 0, st->game[k] ? st->antilag : 0);
                 if (pr > 0 && !st->game[k]) __atomic_add_fetch(&g_made_shown, 1, __ATOMIC_RELAXED);
             }
             vk_present_unlock();
@@ -574,6 +570,7 @@ static void display_main(void *arg) {
                 skipped += shown - k - 1;   // the rest of the set, the game frame among them, is not shown
                 break;
             }
+            if (!pr) continue;   // nothing went to the display
             if (shown_at) {
                 const int64_t d = t - shown_at;
                 hist[d < 7000000 ? 0 : d < 9000000 ? 1 : d < 12000000 ? 2 : d < 17000000 ? 3 : d < 25000000 ? 4 : 5]++;
@@ -913,11 +910,12 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
     int64_t interval = S.interval;
     plat_mutex_unlock(&fgl);
     if (!made || !real) return;   // released meanwhile
-    vk_present_image(made, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL);
+    // A skipped blit leaves the same present slot in place. After a fence timeout, retrying it with the game's frame
+    // can wait on that fence for another five seconds. Leave the next attempt to the next game frame.
+    if (vk_present_image(made, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL) <= 0) return;
     __atomic_add_fetch(&g_made_shown, 1, __ATOMIC_RELAXED);
     uint64_t made_at = kern_now_ns();
-    if (frame) vk_thumbs_frame(frame);   // the thumbnail and the dump name the game's frame, not the made one
-    vk_present_blit(real, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL);
+    if (vk_present_blit(real, VK_IMAGE_LAYOUT_GENERAL, fmt, w, h, NULL, frame, antilag) <= 0) return;
     // the game's frame goes out half an interval after the made one, or at once when a newer job waits: the present
     // thread must not hold it back (vk_backend.c present_hold)
     uint64_t due = (uint64_t)fg_pace_due((int64_t)made_at, interval), now;
@@ -930,7 +928,6 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
         uint64_t step = due - now;
         plat_wait_ns(step > 1000000 ? 1000000 : step);
     }
-    vk_antilag_present(antilag);   // AMD Anti-Lag 2: only the game's own frame has a present stage, not the made one
     vk_present_flip();
     plat_mutex_lock(&fgl);
     S.cut += cut;

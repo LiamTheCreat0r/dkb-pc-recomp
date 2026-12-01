@@ -6,13 +6,13 @@
 // While the setting is on, each frame tells the driver two points of its life with vkAntiLagUpdateAMD, both with the
 // frame's index: its input stage after the game presented the frame before (vk_backend.c vk_be_present, where the
 // driver waits until the frame should start), and its present stage right before the present of the frame on the
-// present thread (vk_backend.c present_main, which presents with vk_present_flip). Off is the game as without it: the
+// present thread (vk_present.c flip_locked). Off is the game as without it: the
 // driver is told Off once, nothing else is called. The extension is enabled whenever the device has it (vk_device.c),
 // so the setting needs no restart: enabled alone it does nothing.
 //
 // The frames are shown by the present thread, later than the game's next input stage, so each present job keeps the
 // game frame it was queued at (vk_antilag_frame) and gives that index at its present. With frame generation only the
-// game's own frame gives a present stage (vk_framegen.c vk_fg_show); the made frame gives none.
+// game's own frame gives a present stage; the made frame gives none.
 //
 // The input stage stands for the game's simulation start only roughly: it is given on the thread that presents, and
 // under asynchronous replay (DKB_REPLAY_ASYNC) the game has by then run up to a frame ahead.

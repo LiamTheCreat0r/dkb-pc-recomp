@@ -68,13 +68,13 @@ static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
 static int g_flip_on;            // vk_present_blit submitted the blit of swapchain image g_flip_idx; vk_present_flip presents it
 static uint32_t g_flip_idx;
+static uint64_t g_flip_antilag;  // the game-frame marker belonging to this queued flip, zero for a generated frame
 
 // ---- DKB_FLIGHT thumbnails (flight.c; g_pl): each present also blits the swapchain image down into slot frame % g_th_n
-// of a host-visible ring. A slot's tag names the frame it holds complete; recording a new frame clears the tag first,
+// of a host-visible ring. A slot's tag names the frame it holds complete; submitting a new frame clears the tag first,
 // and the tag is set once the fence of that present has signalled.
 #define TH_BYTES ((VkDeviceSize)FLIGHT_THUMB_W * FLIGHT_THUMB_H * 4)
 static int g_th_n, g_th_failed;
-static uint64_t g_th_frame;                // frame of the next vk_present_image call (vk_thumbs_frame)
 static uint64_t *g_th_tag;                 // per ring slot
 static uint64_t g_th_pending[FRAMES];      // per fence slot: the frame whose thumbnail its submission writes
 static VkImage g_th_img;
@@ -138,6 +138,7 @@ static void flip_locked(void) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[g_flip_idx], .swapchainCount = 1, .pSwapchains = &g_sc,
                            .pImageIndices = &g_flip_idx};
+    if (g_flip_antilag) vk_antilag_present(g_flip_antilag);
     vk_queue_lock();
     VkResult r = vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
     vk_queue_unlock();
@@ -363,12 +364,6 @@ void vk_thumbs_enable(int n) {
     plat_rmutex_unlock(&g_pl);
 }
 
-void vk_thumbs_frame(uint64_t frame) {
-    plat_rmutex_lock(&g_pl);
-    g_th_frame = frame;
-    plat_rmutex_unlock(&g_pl);
-}
-
 static void free_thumbs(void) {
     VkCtx *c = vk_ctx();
     if (g_th_img && c) vmaDestroyImage(c->vma, g_th_img, g_th_img_alloc);
@@ -381,7 +376,7 @@ static void free_thumbs(void) {
 // The ring and the blit target in the swapchain's format; allocated on the first present, the image again when the
 // swapchain format changes. A failure turns the thumbnails off for the session.
 static int ensure_thumbs(void) {
-    if (!g_th_n || g_th_failed || !g_th_frame) return 0;
+    if (!g_th_n || g_th_failed) return 0;
     VkCtx *c = vk_ctx();
     if (!g_th_buf) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = TH_BYTES * (VkDeviceSize)g_th_n,
@@ -422,11 +417,9 @@ static int ensure_thumbs(void) {
     return 1;
 }
 
-// dst (TRANSFER_SRC, the swapchain image just written) -> thumbnail image -> ring slot of g_th_frame.
-static void record_thumb(VkCommandBuffer cb, VkImage dst, unsigned fence_slot) {
-    uint64_t f = g_th_frame;
-    unsigned ring = (unsigned)(f % (uint64_t)g_th_n);
-    g_th_tag[ring] = 0;   // under g_pl: vk_thumbs_read no longer hands this slot out
+// dst (TRANSFER_SRC, the swapchain image just written) -> thumbnail image -> the game's frame in the ring.
+static void record_thumb(VkCommandBuffer cb, VkImage dst, uint64_t frame) {
+    unsigned ring = (unsigned)(frame % (uint64_t)g_th_n);
     sync_barrier(cb, g_th_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                  0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkImageBlit region = {
@@ -445,8 +438,6 @@ static void record_thumb(VkCommandBuffer cb, VkImage dst, unsigned fence_slot) {
                            .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
     VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
     vkCmdPipelineBarrier2(cb, &d);
-    g_th_pending[fence_slot] = f;
-    g_th_frame = 0;
 }
 
 int vk_thumbs_read(uint64_t frame, uint8_t *rgba) {
@@ -508,7 +499,7 @@ static void save_capture(const char *path) {
 // steps made for the game's picture (settings, colour, window scaling, SMAA, CRT, menu, thumbnail) run, only the blit and
 // the HDR10 pass; shot names a PNG the presented image goes to.
 static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
-                         int held, int plain, const char *shot) {
+                         int held, int plain, const char *shot, uint64_t thumbnail, uint64_t antilag) {
     if (gfx_window_exiting()) return 0;
     int ret = 0;
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
@@ -596,7 +587,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     int cap = (g_capture || menu_shot) && ensure_capture_buffer();
     VkFormatProperties sfp;
     vkGetPhysicalDeviceFormatProperties(c->phys, g_sc_fmt, &sfp);   // the thumbnail is a blit from the swapchain image
-    int thumb = !plain && g_th_n && (sfp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && ensure_thumbs();
+    int thumb = thumbnail && (sfp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && ensure_thumbs();
 
     VkCommandBuffer cb = g_cb[slot];
     vkResetCommandBuffer(cb, 0);
@@ -738,7 +729,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         last_write = 0;
-        record_thumb(cb, dst, slot);
+        record_thumb(cb, dst, thumbnail);
     }
     sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
@@ -760,9 +751,14 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        if (thumb) {
+            g_th_tag[thumbnail % (uint64_t)g_th_n] = 0;   // the copy is now in flight
+            g_th_pending[slot] = thumbnail;
+        }
         g_ts_on[slot] = (uint8_t)timed;
         g_flip_on = 1;
         g_flip_idx = idx;
+        g_flip_antilag = antilag;
         if (!defer) flip_locked();
         g_frame++;
         ret = 1;
@@ -805,23 +801,25 @@ out:
     return ret;
 }
 
-void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 0, 0, 0, NULL);
+int vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    return present_image(src, layout, fmt, w, h, crop, 0, 0, 0, NULL, 0, 0);
 }
 
 // vk_present_image for a caller that holds the present lock and called gfx_window_start before it took it
 // (vk_framegen.c display_main). gfx_window_start takes the start lock, which must never be taken under the present
 // lock: the exit (gfx_exit_release) holds the start lock while vk_present_release waits for the present lock.
-int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    return present_image(src, layout, fmt, w, h, crop, 0, 1, 0, NULL);
+int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
+                          uint64_t thumbnail, uint64_t antilag) {
+    return present_image(src, layout, fmt, w, h, crop, 0, 1, 0, NULL, thumbnail, antilag);
 }
 
-void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 1, 0, 0, NULL);
+int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
+                    uint64_t thumbnail, uint64_t antilag) {
+    return present_image(src, layout, fmt, w, h, crop, 1, 0, 0, NULL, thumbnail, antilag);
 }
 
 void vk_present_splash(VkImage src, int w, int h, const char *shot) {
-    present_image(src, VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, w, h, NULL, 0, 0, 1, shot);
+    present_image(src, VK_IMAGE_LAYOUT_GENERAL, VK_FORMAT_R8G8B8A8_UNORM, w, h, NULL, 0, 0, 1, shot, 0, 0);
 }
 
 void vk_present_extent(uint32_t *w, uint32_t *h) {
