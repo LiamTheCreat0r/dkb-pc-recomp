@@ -24,6 +24,11 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
   when two pools share a page (#613, Linux shadow path); skinned objmv history stays paired with the right draw
   (#614); the flight viewer works on trimmed captures (#615). #609 (RecompLauncher update and DLC inputs) waits for
   the oldest launcher version that drops empty optional arguments.
+- **oshoubber's next batch** (#609, #623 to #626): RecompLauncher passes the update and DLC as named inputs, and
+  beta.68 or newer avoids the old five-minute build timeout (#609); the RenHDrum docs match the 0.7.0 bridge (#623); one
+  `pidx_alone` check replaces five copies of the pool isolation test (#624); a draw that jumps back to its previous pose
+  drops its old partner and moving flag (#625); and setup checks zstd support when only a selected DLC is compressed
+  (#626).
 - **More from oshoubber and roverdrubber** (#616 to #622): a voice's repeat region ends where the game asks, as in
   Eglantine (#616); frame generation stops a 2x pair after a failed present (#617; a skipped present still waits for
   its target time, 846830e3); the merged list of pending GPU writes is reused (#618); with `realtime = 1` the 120 fps

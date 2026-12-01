@@ -41,6 +41,7 @@ separate base, update and DLC `.nup` files in setup (#583), steadier pacing on 4
 system memory on discrete GPUs. Opt-in sharpening for FSR 3.1 and AMD's mip bias: `fsr3_sharpness`, `lod_bias =
 amd` (#607). Setup handles `.nx` archives fully (#608, #611, #612), and RenHDrum is at v0.7.0 (#610).
 Handheld mode fits small outputs such as 1280x720 (#549, #622), and audio loops end where the game asks (#616).
+Setup through RecompLauncher passes the update and DLC as named inputs; use v0.90.0-beta.68 or newer (#609).
 
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).
