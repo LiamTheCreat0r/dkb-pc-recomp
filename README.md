@@ -43,6 +43,8 @@ amd` (#607). Setup handles `.nx` archives fully (#608, #611, #612), and RenHDrum
 Handheld mode fits small outputs such as 1280x720 (#549, #622), and audio loops end where the game asks (#616).
 Setup through RecompLauncher passes the update and DLC as named inputs; use v0.90.0-beta.68 or newer (#609).
 On Linux with AMD and Intel GPUs, the shadow storage write-back copies only bytes the GPU changed (#570, #591).
+USB pads that froze the game since 0.5.2, such as an 8BitDo in XInput mode, work again: SDL uses libusb only with a
+Nintendo controller on USB (`pad_libusb`, #627). FSR 3.1 has `fsr3_shading_change` for speckle on fine edges (#630).
 
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).
