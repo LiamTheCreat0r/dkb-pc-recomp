@@ -77,7 +77,7 @@ python -m installer --game bananza --exefs "<dump>/base/exefs" --romfs "<dump>/b
 `romfs/index.json`, and `romfs_dir` in `dkb.ini` points the game at the extracted RomFS folder, which it reads file by
 file (runtime/romfs.c, loose mode). The folder must then stay where it is; if it moves, the game stops at start or at
 the first missing file and names the path. It needs a folder of loose files, not a `.nup` or a packed image. A resume
-without folders keeps the choice; giving the folders again without the option packs the copy and removes the key.
+without folders keeps the choice; giving the folders again without the option packs the copy and removes the key. Whether packed or in place, setup refuses a RomFS folder with fewer files than the detected version has (`romfs_file_count` in `tools/data/expected-<version>.json`, add-ons not counted) as an incomplete extraction, and warns on more.
 
 The shader translator is reused when its `.id` matches the current translator sources. Pass `--translator
 <path>/dkb_xlate.exe` to choose a prebuilt translator, keeping `dkb_xlate.id` beside it. Otherwise the installer

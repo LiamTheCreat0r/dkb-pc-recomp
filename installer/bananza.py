@@ -150,6 +150,21 @@ def inventory(root, reporter):
     return result
 
 
+def check_romfs_count(layout, game, count, path, reporter):
+    """A RomFS folder with fewer files than the version has is an incomplete extraction (#632: the game then fails to
+    load a resource and crashes); more files are mods or leftovers and only warn. The expected count is the base
+    RomFS with the update applied and without add-ons, which every caller leaves out of `count`. A version file
+    without the count skips the check."""
+    data = json.loads((layout.tools / 'data' / f'expected-{game}.json').read_text(encoding='utf-8'))
+    expected = data.get('romfs_file_count')
+    if expected is None or count == expected:
+        return
+    params = dict(path=str(path), count=count, expected=expected, version=data.get('display_version', game))
+    if count < expected:
+        raise InstallError('dkb.romfs_incomplete', **params)
+    reporter.warning('warn.dkb_romfs_extra', **params)
+
+
 def pack_manifest(folder):
     try:
         m = json.loads((folder / 'index.json').read_text(encoding='utf-8'))
@@ -450,11 +465,13 @@ def preflight(layout, options, dest, temp, rep):
         ensure_plain(romfs / 'index.json')
         ensure_plain(romfs / 'romfs.bin')
         manifest = pack_manifest(romfs)
+        check_romfs_count(layout, game, len(manifest['files']), romfs, rep)
         files = None
         romfs_id = digest(manifest)
         romfs_size = 0 if dest_source else manifest['romfs_size']   # verified where it is: nothing is copied
     else:
         files = files if nup_arg else inventory(romfs, rep)
+        check_romfs_count(layout, game, len(files), ', '.join(map(str, nup_arg)) if nup_arg else romfs, rep)
         romfs_id = digest(files)
         romfs_size = 0 if in_place else sum(e['size'] + 15 for e in files)   # in place: nothing copied or packed
     missing = [p for p in (layout.clang, layout.ninja, layout.recomp / 'gen.py',

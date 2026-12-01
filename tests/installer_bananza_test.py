@@ -1329,6 +1329,19 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(b.sha256(packed/'romfs.bin'), b.sha256(self.dest/'romfs/romfs.bin'))
         self.assertNotIn('dkb_data', [step for step, _ in self.calls])
 
+    def test_incomplete_romfs_folder_is_refused_and_extra_files_only_warn(self):
+        # The synthetic folder holds 2 files; the version file says how many a complete RomFS has (#632).
+        path = self.root / 'tools/data/expected-dkb100.json'
+        expected = json.loads(path.read_text())
+        path.write_text(json.dumps({**expected, 'romfs_file_count': 3, 'display_version': '1.0.0'}))
+        code, events = self.run_install()
+        error = next(e for e in events if e['type'] == 'error')
+        self.assertEqual((code, error['id'], error['params']['count'], error['params']['expected']), (1, 'dkb.romfs_incomplete', 2, 3))
+        path.write_text(json.dumps({**expected, 'romfs_file_count': 1}))
+        code, events = self.run_install()
+        self.assertEqual(code, 0)
+        self.assertIn('warn.dkb_romfs_extra', [e['id'] for e in events if e['type'] == 'warning'])
+
     def test_romfs_in_place_packs_nothing_and_switches_back(self):
         self.options.romfs_in_place = True
         self.assertEqual(self.run_install()[0], 0)
