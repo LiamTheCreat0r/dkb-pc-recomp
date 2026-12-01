@@ -1872,12 +1872,36 @@ static int shadow_range_cmp(const void *x, const void *y) {
     return a->lo < b->lo ? -1 : a->lo > b->lo ? 1 : a->hi < b->hi ? -1 : a->hi > b->hi;
 }
 
+// The n ranges at src sorted by lo into a or b (room for n each), which it returns: an LSD radix sort, one pass per byte
+// in which the addresses differ. Ranges with equal lo keep their order. On the island of #591 (3.2.0, DKB_SHADOW=1 on
+// Windows) the full rebuild below sorts about 1,500 pending writes 4 or 5 times a frame: with qsort and
+// shadow_range_cmp the union's updates took 0.78 ms a frame of the replay thread's 3.2 ms of shadow syncs, now 0.24.
+static SRange *shadow_range_sort(const SRange *src, int n, SRange *a, SRange *b) {
+    uint64_t any = 0, all = ~0ull;
+    for (int i = 0; i < n; i++) any |= src[i].lo, all &= src[i].lo;
+    const SRange *in = src;
+    SRange *out = a;
+    for (int shift = 0; shift < 64; shift += 8) {
+        if (!(((any ^ all) >> shift) & 0xff)) continue;   // every lo has the same byte here
+        int at[256] = {0};
+        for (int i = 0; i < n; i++) at[(in[i].lo >> shift) & 0xff]++;
+        for (int i = 0, sum = 0; i < 256; i++) {
+            int c = at[i];
+            at[i] = sum, sum += c;
+        }
+        for (int i = 0; i < n; i++) out[at[(in[i].lo >> shift) & 0xff]++] = in[i];
+        in = out, out = out == a ? b : a;
+    }
+    if (in == src && n) memcpy(a, src, (size_t)n * sizeof *src);
+    return in == src ? a : (SRange *)in;
+}
+
 // shadow_lock held: the writeback list changes independently of the CPU's dirty-page queries. Build the union of its
 // submitted writes once per change, so each copied range searches by address rather than scanning thousands of pending
 // writes. spend keeps the order the writes were noted in, so the writes of the part about to be submitted (noted since
 // the last sync) are its tail, and the union covers spend[0, p) before them.
 static void shadow_blocked_update(void) {
-    static SRange *storage[2];   // under shadow_lock; full sorts use storage[0], merges write to the inactive buffer
+    static SRange *storage[2];   // under shadow_lock; full sorts use both, merges write to the inactive buffer
     static int capacity[2];
     int p = nspend;
     while (p && spend[p - 1].sync == s_syncs_done) p--;
@@ -1913,12 +1937,9 @@ static void shadow_blocked_update(void) {
         nsblocked = n, spend_merged = p;
         return;
     }
-    while (capacity[0] < p) grow((void **)&storage[0], &capacity[0], sizeof *sblocked);
-    sblocked = storage[0];
-    if (p) {
-        memcpy(sblocked, spend, (size_t)p * sizeof *spend);
-        qsort(sblocked, (size_t)p, sizeof *sblocked, shadow_range_cmp);
-    }
+    for (int i = 0; i < 2; i++)
+        while (capacity[i] < p) grow((void **)&storage[i], &capacity[i], sizeof *sblocked);
+    sblocked = shadow_range_sort(spend, p, storage[0], storage[1]);
     nsblocked = 0;
     for (int i = 0; i < p; i++) {
         SRange r = sblocked[i];

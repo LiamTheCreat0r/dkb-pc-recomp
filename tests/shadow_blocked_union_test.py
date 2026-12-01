@@ -15,6 +15,7 @@ def main():
     args = parser.parse_args()
     source = (ROOT / 'runtime/vk_memory.c').read_text(encoding='utf-8')
     comparator = function(source, 'static int shadow_range_cmp(')
+    radix = function(source, 'static SRange *shadow_range_sort(')
     update = function(source, 'static void shadow_blocked_update(')
     fixture = r'''
 #include <assert.h>
@@ -38,10 +39,12 @@ static void grow(void **p, int *cap, size_t size) {
 }
 
 COMPARATOR
+RADIX
 UPDATE
 
 // The previous allocation bounds: the full-sort buffer held all submitted writes on a rebuild or the compacted
-// union after a merge. Its scratch buffer held the old union plus the additions, and the addition list was separate.
+// union after a merge. Its scratch buffer held the old union plus the additions, or all submitted writes on a rebuild
+// (the radix sort's second buffer), and the addition list was separate.
 static void reserve(int *cap, int need) {
     while (*cap < need) *cap = *cap ? 2 * *cap : 16;
 }
@@ -64,7 +67,7 @@ static void check(void) {
             reserve(&additions, k);
             reserve(&scratch, nsblocked + k);
             reserve(&full, n);
-        } else reserve(&full, p);
+        } else reserve(&full, p), reserve(&scratch, p);
     }
     shadow_blocked_update();
     assert(spend_merged == p && nsblocked == n);
@@ -109,7 +112,7 @@ int main(void) {
     puts("shadow_blocked_union_test: ok");
     return 0;
 }
-'''.replace('COMPARATOR', comparator).replace('UPDATE', update)
+'''.replace('COMPARATOR', comparator).replace('RADIX', radix).replace('UPDATE', update)
     args.out.mkdir(parents=True, exist_ok=True)
     src = args.out / 'shadow_blocked_union.c'
     src.write_text(fixture, encoding='utf-8')
