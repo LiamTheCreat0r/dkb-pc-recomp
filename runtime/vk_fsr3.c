@@ -528,6 +528,17 @@ static float frame_seconds(void) {
     return 1.0f / 60.0f;
 }
 
+// The SDK's shading_change_scale in percent of AMD's 1.0 (fsr3_shading_change, DKB_FSR3_SHADING_CHANGE), clamped to
+// 0..100 so that 100, the default, is exactly 1.0f and leaves FSR 3.1 as AMD ships it. In the SDK,
+// ffx_fsr3upscaler_callbacks_glsl.h LoadShadingChange and SampleShadingChange multiply the shading-change mask by this
+// constant, and ffx_fsr3upscaler_prepare_reactivity.h (ComputeShadingChange, UpdateAccumulation) uses the scaled mask
+// to cut the accumulated history. Fine bright edges that move with the jitter read as a change of shading and lose
+// their history every frame, which shows as a speckle; a lower scale keeps more history there, at the price of
+// ghosting where the shading really changes.
+static float shading_change_scale(int percent) {
+    return (float)(percent < 0 ? 0 : percent > 100 ? 100 : percent) / 100.0f;
+}
+
 // Records one evaluation into G.output: colour, the scene depth and the motion vectors at the render size in, the picture
 // at the upscale size out. t: this frame's inputs (vk_temporal_inputs), slot: the constants' ring slot. tc: the
 // reactive mask (vk_reactive.c) for the transparency-and-composition input, or NULL for the 1x1 zero the SDK's dispatch
@@ -565,7 +576,15 @@ static void evaluate(VkCommandBuffer cb, VkImageView color, const VkTemporalIn *
     k.frame_index = G.frame_index;
     k.velocity_factor = 1.0f;   // (the SDK's FFX_FSR3UPSCALER_CONFIGURE_UPSCALE_KEY_* defaults)
     k.reactiveness_scale = 1.0f;
-    k.shading_change_scale = 1.0f;
+    // fsr3_shading_change (DKB_FSR3_SHADING_CHANGE, 0..100, live), read once each evaluation: only the constant
+    // changes, so FSR 3.1's history stays. The log names the percent applied (after the clamp) when it differs from the
+    // last one logged; the start is AMD's 100, which is not logged.
+    k.shading_change_scale = shading_change_scale(cfg_int("DKB_FSR3_SHADING_CHANGE"));
+    static float shading_logged = 1.0f;
+    if (k.shading_change_scale != shading_logged) {
+        shading_logged = k.shading_change_scale;
+        rt_log("fsr3: shading-change scale %.0f%% of AMD's (fsr3_shading_change)", (double)(shading_logged * 100.0f));
+    }
     k.accumulation_added_per_frame = 1.0f / 3.0f;
     k.min_disocclusion_accumulation = -1.0f / 3.0f;
 
