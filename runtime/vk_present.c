@@ -507,9 +507,10 @@ static void save_capture(const char *path) {
 // plain: the start-up screen's picture (vk_present_splash), which is ours and already of the window's size: none of the
 // steps made for the game's picture (settings, colour, window scaling, SMAA, CRT, menu, thumbnail) run, only the blit and
 // the HDR10 pass; shot names a PNG the presented image goes to.
-static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
-                          int held, int plain, const char *shot) {
-    if (gfx_window_exiting()) return;
+static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer,
+                         int held, int plain, const char *shot) {
+    if (gfx_window_exiting()) return 0;
+    int ret = 0;
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
     if (hdr_trace_on()) {   // DKB_HDR_TRACE: the window texture's format when it changes (HDR10 in the game's HDR mode)
         static int last_fmt = -1, last_w, last_h;
@@ -521,7 +522,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     if (!held) gfx_window_start();   // held: the caller started the window before it took the present lock
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
-    if (gfx_window_exiting()) { plat_rmutex_unlock(&g_pl); return; }
+    if (gfx_window_exiting()) { plat_rmutex_unlock(&g_pl); return 0; }
     flip_locked();
     if (gfx_window_dirty() || (!g_sc && !g_headless)) {
         if (!wsys_minimized() && !create_swapchain() && !g_sc && !g_headless) goto out;
@@ -529,10 +530,21 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     if (wsys_minimized() || (!g_sc && !g_headless) || !g_sc_n) goto out;
 
     unsigned slot = g_frame % FRAMES;
+    if (!g_fence[slot] || !g_acquire[slot]) {   // left empty by a failed submit below: create them again, or skip the frame
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+        VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (!g_fence[slot] && vkCreateFence(c->device, &fi, NULL, &g_fence[slot]) != VK_SUCCESS)
+            g_fence[slot] = VK_NULL_HANDLE;
+        if (!g_acquire[slot] && vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[slot]) != VK_SUCCESS)
+            g_acquire[slot] = VK_NULL_HANDLE;
+        if (!g_fence[slot] || !g_acquire[slot]) { ret = -1; goto out; }
+    }
     VkResult fw = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
     if (fw != VK_SUCCESS) {   // the slot's command buffer may still run: this frame is skipped, nothing is reused
         vk_device_fault_report(fw);
-        rt_log("gfx: present fence wait %s (%d)", fw == VK_TIMEOUT ? "timed out" : "failed", (int)fw);
+        rt_log("gfx: present fence wait %s (%d, slot=%u, frame=%u)", fw == VK_TIMEOUT ? "timed out" : "failed",
+               (int)fw, slot, g_frame);
+        ret = -1;
         goto out;
     }
     uint64_t tv[2];
@@ -552,10 +564,15 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
             r = vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
         }
         vk_device_fault_report(r);
-        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {     // lost, timeout, not ready: skip the frame
+            if (r == VK_TIMEOUT) {
+                rt_log("gfx: present acquire timed out (%d, slot=%u, frame=%u)", (int)r, slot, g_frame);
+                ret = -1;
+            }
+            goto out;
+        }
         if (r == VK_SUBOPTIMAL_KHR) gfx_window_mark_dirty();
     }
-    vkResetFences(c->device, 1, &g_fence[slot]);
     if (g_sc_hdr) vk_hdr_metadata(g_sc, 0);   // a changed peak or white goes to the display
     if (g_th_pending[slot]) {   // that fence has signalled: the thumbnail its submission wrote is complete
         g_th_tag[g_th_pending[slot] % (uint64_t)g_th_n] = g_th_pending[slot];
@@ -729,7 +746,8 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     vkEndCommandBuffer(cb);
 
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
-                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                                               VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
     VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
@@ -737,6 +755,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                         .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = g_headless ? 0 : 1,
                         .pSignalSemaphoreInfos = &sig};
+    vkResetFences(c->device, 1, &g_fence[slot]);
     vk_queue_lock();
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
@@ -745,16 +764,29 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         g_flip_on = 1;
         g_flip_idx = idx;
         if (!defer) flip_locked();
+        g_frame++;
+        ret = 1;
     } else {
         vk_device_fault_report(r);
-        rt_log("gfx: present submit failed (%d)", (int)r);
+        rt_log("gfx: present submit failed (%d, slot=%u, frame=%u)", (int)r, slot, g_frame);
+        // Submit failed after vkResetFences and vkAcquireNextImageKHR: the acquire's signal on g_acquire[slot] may still
+        // be pending (a failed submit leaves the semaphore as it was), so the device idles under the queue lock before
+        // the pair is recreated: g_fence[slot] signalled so the next present does not stall 5 s on an unsignalled
+        // fence, g_acquire[slot] unsignalled. The swapchain is marked dirty to reclaim the unpresented image idx.
+        vk_queue_lock();
+        vkDeviceWaitIdle(c->device);
+        vk_queue_unlock();
+        vkDestroyFence(c->device, g_fence[slot], NULL);
+        vkDestroySemaphore(c->device, g_acquire[slot], NULL);
+        g_fence[slot] = VK_NULL_HANDLE, g_acquire[slot] = VK_NULL_HANDLE;   // the top of the next present re-creates them
+        if (r != VK_ERROR_DEVICE_LOST) gfx_window_mark_dirty();
+        ret = -1;
     }
-    g_frame++;
-    if (cap) {
+    if (cap && r == VK_SUCCESS) {
         // The capture is read only once the copy into it is done. A wait that fails leaves it unread and no capture
         // valid (the copy may still be writing the buffer); the next present of this slot waits for the fence again
         // before its command buffer is reused, and the buffer is replaced only after the device idles (build_swapchain).
-        VkResult cw = r == VK_SUCCESS ? vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) : r;
+        VkResult cw = vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
         if (cw == VK_SUCCESS) {
             vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);
             g_cap_w = (int)g_sc_ext.width;
@@ -770,6 +802,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     }
 out:
     plat_rmutex_unlock(&g_pl);
+    return ret;
 }
 
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
@@ -779,8 +812,8 @@ void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, in
 // vk_present_image for a caller that holds the present lock and called gfx_window_start before it took it
 // (vk_framegen.c display_main). gfx_window_start takes the start lock, which must never be taken under the present
 // lock: the exit (gfx_exit_release) holds the start lock while vk_present_release waits for the present lock.
-void vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 0, 1, 0, NULL);
+int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    return present_image(src, layout, fmt, w, h, crop, 0, 1, 0, NULL);
 }
 
 void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {

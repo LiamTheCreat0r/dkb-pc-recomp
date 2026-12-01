@@ -707,8 +707,11 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
             return;
         }
         uint64_t t0 = kern_now_ns();
-        vk_present_drain();
-        vk_texture_write_back(addr, size);
+        {
+            NVN_BLOCKING();
+            vk_present_drain();
+            vk_texture_write_back(addr, size);
+        }
         uint64_t d = kern_now_ns() - t0;
         plat_mutex_lock(&nw_lock);
         nw_calls[0]++, nw_calls[1]++, nw_waits[0]++, nw_waits[1]++, nw_ns[0] += d, nw_ns[1] += d;
@@ -732,15 +735,21 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
             plat_mutex_unlock(&rl);
         }
     }
-    vk_present_drain();
-    vk_texture_write_back(addr, size);
+    {
+        NVN_BLOCKING();
+        vk_present_drain();
+        vk_texture_write_back(addr, size);
+    }
 }
 // After a fence wait: the value is done, so its replay is too; a later submission the replay records meanwhile marks
-// its targets with a later fence, which write_back_small leaves alone. No drain.
+// its targets with a later fence, which write_back_small leaves alone. No replay and no present drain:
+// write_back_small writes guest memory and submits upload batches under lock() (vk_texture.c) and vk_queue_lock, but
+// only for small render targets, never the present source, and their fence has passed, so present backpressure must
+// not stall nvnSyncWait.
 static void vk_be_cpu_synced(uint64_t fence) {
     if (!vk_texture_small_dirty()) return;
+    NVN_BLOCKING();
     vk_sync_start();
-    vk_present_drain();
     vk_texture_write_back_small(fence);
 }
 
