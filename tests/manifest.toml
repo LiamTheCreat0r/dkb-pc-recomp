@@ -733,6 +733,12 @@ area = "input"
 cmd = ["{python}", "tests/switch2_stick_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "input-libusb"
+tier = 1
+area = "input"
+cmd = ["{python}", "tests/input_libusb_test.py", "--cc", "{cc}"]
+
+[[test]]
 name = "controller-devices"
 tier = 1
 area = "os"

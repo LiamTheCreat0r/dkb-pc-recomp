@@ -1176,6 +1176,10 @@ static void rows_controller(void) {
     }
 #endif
     opt_toggle("DKB_SWITCH2", UI_MENU_SWITCH2, UI_MENU_SWITCH2_DESC);   // switch2.c, at the next start
+    {   // input.c sets SDL_HINT_HIDAPI_LIBUSB before SDL_Init(SDL_INIT_GAMEPAD), so it applies at the next start
+        static const UiTextId names[] = {UI_MENU_AUTO, UI_MENU_ON, UI_MENU_OFF};
+        opt_choice("DKB_PAD_LIBUSB", UI_MENU_PAD_LIBUSB, names, 3, UI_MENU_PAD_LIBUSB_DESC);
+    }
     opt_slider("DKB_STICK_DEADZONE", UI_MENU_STICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%");
     opt_toggle("DKB_PAD_SHORTCUTS", UI_MENU_PAD_SHORTCUTS, UI_MENU_PAD_SHORTCUTS_DESC);
     opt_toggle("DKB_PAD_FULLSCREEN_HOLD", UI_MENU_PAD_FULLSCREEN_HOLD, UI_MENU_PAD_FULLSCREEN_HOLD_DESC);
