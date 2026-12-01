@@ -19,7 +19,6 @@
 #include "input_map.h"
 #include "input_script.h"
 #include "input_wsys.h"
-#include "pad_libusb.h"
 #include "nvn_api.h"
 #include "ui/menu.h"
 #include "vk.h"
@@ -416,26 +415,6 @@ static float stick_dead_get(void) {
 // One gamepad stick through the dead zone; SDL's Y grows downwards, the Switch's upwards.
 static void stick(SDL_GamepadAxis ax, SDL_GamepadAxis ay, float dead, int32_t out[2]) {
     input_pad_stick(SDL_GetGamepadAxis(pad, ax), -(int32_t)SDL_GetGamepadAxis(pad, ay), dead, out);
-}
-
-// Before every SDL_Init(SDL_INIT_GAMEPAD): decide once whether SDL may use libusb (pad_libusb.h) and tell it. Windows only;
-// elsewhere SDL keeps its default. Auto looks at the USB devices of this moment, so a Switch 2 controller plugged in
-// after the start needs a restart (or pad_libusb = on).
-static void pad_libusb_apply(void) {
-#ifdef _WIN32
-    static int done;
-    if (done) return;
-    done = 1;
-    const char *s = cfg_value("DKB_PAD_LIBUSB");
-    int nin = strcmp(s, "auto") ? 0 : pad_libusb_nintendo_present();
-    if (pad_libusb_wanted(s, nin)) {
-        rt_log(nin ? "input: libusb on (a Nintendo USB device is connected)" : "input: libusb on (pad_libusb = on)");
-        return;
-    }
-    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
-    rt_log(strcmp(s, "auto") ? "input: libusb off (pad_libusb = off)"
-                             : "input: libusb off (pad_libusb = auto: no Nintendo USB device now; pad_libusb = on to force it)");
-#endif
 }
 
 // Before SDL_Init: keep the controllers Steam hid (steam_hidden) and let SDL open them. The list is
@@ -840,7 +819,6 @@ static void start(void) {
     const char *e = cfg_get("DKB_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (DKB_INPUT=none)"); return; }
     steam_reveal();
-    pad_libusb_apply();
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
 #ifdef _WIN32
@@ -1185,7 +1163,6 @@ int input_sony_pad_present(void) {
     const char *e = cfg_get("DKB_INPUT");
     if (e && !strcmp(e, "none")) return 0;
     // SDL_Init counts its callers, so start() initialising the subsystem again later is harmless.
-    pad_libusb_apply();
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         rt_log("input: PlayStation prompts: SDL gamepad init failed (%s)", SDL_GetError());
         return 0;

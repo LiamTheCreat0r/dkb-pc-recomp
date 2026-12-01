@@ -361,9 +361,6 @@
 # 0: the controller has no shortcuts (no Plus + Minus, Guide/Home or L3 + R3) and every button goes to the game, e.g. on
 # Steam Deck where Steam uses them. Keyboard F1 still opens settings.
 # pad_shortcuts = 1
-# Windows: may SDL use libusb (Switch 2 controllers on USB)? auto: only when a Nintendo USB device is connected at start
-# (a Switch 2 controller plugged in later needs a restart); on: always; off: never. Some other USB pads hang SDL with it.
-# pad_libusb = auto
 # 1: the gamepads keep playing while another window is in front (the Steam overlay, a browser). 0: they count only
 # while the game window is in front, as the keyboard does; a button still held when the window comes back counts once
 # released. Changes take effect at once.

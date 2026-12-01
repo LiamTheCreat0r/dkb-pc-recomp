@@ -219,10 +219,7 @@ WinUSB once per controller with Zadig (Options > List All Devices, the controlle
 WinUSB, Replace Driver; never Interface 0). A developer build with MSYS2's SDL3 has no libusb (neither has the upstream
 Windows SDL3 release); it needs an SDL3 built with `-DSDL_HIDAPI_LIBUSB=ON -DSDL_HIDAPI_LIBUSB_SHARED=ON` and
 `libusb-1.0.dll` beside `dkb.exe`, such as the release's `bin/`. The Switch 1 HD packet setting (`rumble_hd`) does
-not apply to these controllers. libusb hung SDL's controller enumeration with some other USB pads (an 8BitDo Pro 2 in
-XInput mode, #627), so on Windows `pad_libusb` (`DKB_PAD_LIBUSB`, restart) decides: `auto` (default) lets SDL use libusb
-only when a Nintendo USB device (vendor ID 057E) is connected at start, so a Switch 2 controller plugged in afterwards
-needs a restart; `on` always uses it; `off` never does. The log says which (`input: libusb on` or `off`). On Windows, RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
+not apply to these controllers. On Windows, RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
 if the SDL driver accepts its experimental HD Rumble 2 report. Otherwise the game uses two-motor rumble.
 
 ### Through a bridge program
