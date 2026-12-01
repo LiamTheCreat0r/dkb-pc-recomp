@@ -1178,7 +1178,15 @@ tier = 1
 area = "gfx"
 cmd = ["{python}", "tests/fg_present_stall_test.py", "--cc", "{cc}", "--out", "{out}"]
 needs = ["cc"]
-paths = ["runtime/vk_backend.c", "runtime/vk_framegen.c"]
+paths = ["runtime/vk.h", "runtime/vk_backend.c", "runtime/vk_framegen.c", "runtime/vk_present.c"]
+
+[[test]]
+name = "vk-present-recovery"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/vk_present_recovery_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+needs = ["cc", "deps"]
+paths = ["runtime/vk.h", "runtime/vk_present.c", "tests/vk_present_recovery_test.c", "tests/vk_present_recovery_test.py"]
 
 # ------------------------------------------------------------------ tier 4: scripted game runs (tools/scenario.py)
 # Each needs your build and the scenario's private save under build/saves/; without the save it is skipped (exit 77).

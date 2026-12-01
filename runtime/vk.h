@@ -128,10 +128,13 @@ void vk_crumbs_report_address(uint64_t address);
 // VK_IMAGE_LAYOUT_GENERAL (vk_texture.c images: the present makes earlier writes visible and orders later writes after
 // the blit). All its writes must be submitted to gfx_queue before the call (queue order does the rest). Starts the
 // window on first use. A minimised window or a lost swapchain skips the frame. Calls serialise on an internal lock.
-void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
+// Returns 1 after submitting the blit, 0 for a skipped frame and -1 for a slot setup, wait or submit failure.
+int vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
-// queues it. The next blit or a swapchain rebuild queues a waiting present first.
-void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
+// queues it. The next blit or a swapchain rebuild queues a waiting present first. thumbnail names the flight frame
+// to capture, and antilag names the game's Anti-Lag present stage. Zero disables either for this blit.
+int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
+                    uint64_t thumbnail, uint64_t antilag);
 // The window scaling on the present (vk_fsr.c, window_filter.h): src's crop rectangle {x, y, w, h} scaled into the
 // rectangle out {x, y, w, h} of dst, a swapchain image in TRANSFER_DST; src is in GENERAL and fmt its format; pq: src
 // is the game's own HDR picture (PQ code values in A2B10G10R10), which has its own pass and no AMD FSR 1. Returns what
@@ -186,8 +189,8 @@ void vk_crt_idle(void);
 void vk_crt_release(void);
 // Frame generation (vk_framegen.c, DKB_FRAME_GEN = auto or 2x to 8x), called by the present thread. vk_fg_record:
 // before the game's frame is presented, copies the crop of src (the window texture, in GENERAL, fmt its format, w x h)
-// into its history and, when the frame before is there, makes the frames between them; frame_no (0: none) goes to
-// vk_thumbs_frame for the game's frame. fi: the scene's depth and motion of this frame (vk_fsr3fi_take), NULL or not
+// into its history and, when the frame before is there, makes the frames between them; frame_no names the game's
+// flight thumbnail (0: none). fi: the scene's depth and motion of this frame (vk_fsr3fi_take), NULL or not
 // valid for none: at 2x with frame_gen_by = fsr3, AMD FSR 3.1's interpolation makes the frame from them (vk_fsr3fi.c).
 // Returns 1 at 2x when a made frame exists (then the caller calls vk_fg_show in
 // place of the blit), 2 when the frames go to the display thread, which presents them (the caller neither blits nor
@@ -236,15 +239,15 @@ void vk_hdr_release(void);   // before the device goes away
 void vk_present_flip(void);
 void vk_present_lock(void);     // the lock vk_present_release runs under (vk_framegen.c display_main)
 // vk_present_image under vk_present_lock, gfx_window_start called before the lock was taken (the start lock is never
-// taken under the present lock). Returns 1 presented, 0 skipped, -1 fence/acquire timeout or submit failure.
-int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
+// taken under the present lock). The return value and per-frame arguments are the same as vk_present_blit's.
+int vk_present_image_held(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
+                          uint64_t thumbnail, uint64_t antilag);
 // vk_backend.c: until kern_now_ns() reaches at: a sleep to 1 ms before it, then yields
 void vk_wait_until(uint64_t at);
 void vk_present_unlock(void);
 // DKB_FLIGHT thumbnails (GfxBackend.thumbs_enable, thumbs_read; flight.c): the present thread blits every presented
 // frame into a host-visible ring of n thumbnails.
 void vk_thumbs_enable(int n);            // before the first present; n slots of FLIGHT_THUMB_W x FLIGHT_THUMB_H
-void vk_thumbs_frame(uint64_t frame);    // the present thread names the frame of the vk_present_image call that follows
 // Copies frame's thumbnail as RGBA when the ring still holds it complete; 0 when it was never written, is still in
 // flight or was overwritten. Takes the present lock for one slot copy (about 20 us); any thread.
 int vk_thumbs_read(uint64_t frame, uint8_t *rgba);

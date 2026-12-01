@@ -1,4 +1,4 @@
-"""Unit tests for GH #575: vk_be_cpu_synced core release and display_main timeout break.
+"""Unit tests for GH #575: sync write-back core release and frame-generation present failures.
 
 Usage: python tests/fg_present_stall_test.py [--cc /path/to/clang]
 """
@@ -31,9 +31,13 @@ def main():
 
     backend_src = (ROOT / 'runtime/vk_backend.c').read_text(encoding='utf-8')
     framegen_src = (ROOT / 'runtime/vk_framegen.c').read_text(encoding='utf-8')
+    present_src = (ROOT / 'runtime/vk_present.c').read_text(encoding='utf-8')
 
     cpu_synced_fn = function(backend_src, 'static void vk_be_cpu_synced(uint64_t fence)')
     display_main_fn = function(framegen_src, 'static void display_main(void *arg)')
+    fg_show_fn = function(framegen_src, 'void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag)')
+    wrappers = '\n'.join(function(present_src, f'int {name}(') for name in
+                         ('vk_present_image', 'vk_present_image_held', 'vk_present_blit'))
 
     harness = f'''
 #include <assert.h>
@@ -119,7 +123,13 @@ typedef struct {{
     uint64_t frame_no, antilag;
 }} Set;
 
-static struct {{ Set sets[SETS]; }} S;
+static struct {{
+    Set sets[SETS];
+    FgFrame made, hist[2];
+    int shown, w, h, cut, late;
+    VkFormat img_fmt;
+    int64_t interval;
+}} S;
 static struct {{
     PlatMutex mu;
     PlatCond cv;
@@ -138,6 +148,8 @@ static int g_present_calls;
 static int g_present_frames[FG_MAX_MULT];
 static int g_present_ret[FG_MAX_MULT];
 static int g_broadcast_calls;
+static uint64_t g_thumb_frames[FG_MAX_MULT], g_antilag_frames[FG_MAX_MULT];
+static int g_deferred[FG_MAX_MULT];
 static jmp_buf g_done_jmp;
 
 static void plat_mutex_lock(PlatMutex *m) {{ (void)m; }}
@@ -160,18 +172,24 @@ static void vk_present_unlock(void) {{
     g_pl_locks--;
     g_pl_unlock_calls++;
 }}
-static void vk_thumbs_frame(uint64_t f) {{ (void)f; }}
-static void vk_antilag_present(uint64_t a) {{ (void)a; }}
 static void rt_log(const char *fmt, ...) {{ (void)fmt; }}
 
-static int vk_present_image_held(VkImage src, int layout, VkFormat fmt, int w, int h, const int crop[4]) {{
+typedef int VkImageLayout;
+static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
+                         int defer, int held, int plain, const char *shot, uint64_t thumbnail, uint64_t antilag) {{
     (void)layout; (void)fmt; (void)w; (void)h; (void)crop;
-    assert(g_pl_locks == 1);
+    assert(!plain && !shot);
+    assert(g_pl_locks == held);
     int idx = g_present_calls++;
     assert(idx < FG_MAX_MULT);
     g_present_frames[idx] = (int)src;
+    g_thumb_frames[idx] = thumbnail;
+    g_antilag_frames[idx] = antilag;
+    g_deferred[idx] = defer;
     return g_present_ret[idx];
 }}
+
+{wrappers}
 
 {display_main_fn}
 
@@ -189,6 +207,7 @@ static void setup_4x_set(void) {{
     st->w = 1920;
     st->h = 1080;
     st->frame_no = 10;
+    st->antilag = 20;
     for (int k = 0; k < 4; k++) {{
         st->frame[k].img = (VkImage)(k + 1);
         st->game[k] = (uint8_t)(k == 3);
@@ -231,11 +250,76 @@ static void test_display_main_timeout(void) {{
     assert(S.sets[0].busy == 0);
     assert(g_broadcast_calls == 1);
     assert(g_made_shown == 3);
+    for (int k = 0; k < 4; ++k) {{
+        assert(g_thumb_frames[k] == (k == 3 ? 10 : 0));
+        assert(g_antilag_frames[k] == (k == 3 ? 20 : 0));
+        assert(!g_deferred[k]);
+    }}
+
+    // An Auto set without the game's own frame uses the last generated frame for the thumbnail only.
+    setup_4x_set();
+    memset(S.sets[0].game, 0, sizeof S.sets[0].game);
+    S.sets[0].timed = 1;
+    if (setjmp(g_done_jmp) == 0) display_main(NULL);
+    assert(g_present_calls == 4 && g_made_shown == 4);
+    for (int k = 0; k < 4; ++k) {{
+        assert(g_thumb_frames[k] == (k == 3 ? 10 : 0));
+        assert(!g_antilag_frames[k]);
+    }}
+}}
+
+// ---- Part 3: the inline 2x present pair
+static PlatMutex fgl;
+static int g_flip_calls;
+static int g_wait_calls;
+static int g_real_pending;
+
+static void vk_present_flip(void) {{ g_flip_calls++; }}
+static void plat_wait_ns(uint64_t ns) {{ g_clock_ns += ns; g_wait_calls++; }}
+static int job_pending(void) {{ return g_real_pending; }}
+
+{fg_show_fn}
+
+static void test_fg_show(int made, int real, int pending) {{
+    memset(&S, 0, sizeof S);
+    S.made.img = 11;
+    S.hist[0].img = 12;
+    S.interval = 16666667;
+    g_present_ret[0] = made;
+    g_present_ret[1] = real;
+    g_made_shown = g_flip_calls = g_present_calls = g_wait_calls = 0;
+    g_real_pending = pending;
+    g_clock_ns = 1000000000ull;
+    vk_fg_show(job_pending, 25, 34);
+
+    assert(g_present_frames[0] == 11);
+    assert(!g_thumb_frames[0] && !g_antilag_frames[0] && !g_deferred[0]);
+    if (made <= 0) {{
+        // The slot may still be busy. Retrying it immediately repeats the wait on the same fence.
+        assert(g_present_calls == 1);
+        assert(g_made_shown == 0);
+        assert(g_flip_calls == 0);
+        assert(g_wait_calls == 0);
+        return;
+    }}
+    assert(g_present_calls == 2);
+    assert(g_present_frames[1] == 12);
+    assert(g_made_shown == 1);
+    assert(g_thumb_frames[1] == 25 && g_antilag_frames[1] == 34 && g_deferred[1]);
+    assert(g_flip_calls == (real > 0));
+    assert((g_wait_calls > 0) == (real > 0 && !pending));
+    assert(S.cut == (real > 0 && pending));
 }}
 
 int main(void) {{
     test_cpu_synced();
     test_display_main_timeout();
+    test_fg_show(-1, 1, 0);
+    test_fg_show(0, 1, 0);
+    test_fg_show(1, -1, 0);
+    test_fg_show(1, 0, 0);
+    test_fg_show(1, 1, 0);
+    test_fg_show(1, 1, 1);
     printf("fg_present_stall_test: ok\\n");
     return 0;
 }}
