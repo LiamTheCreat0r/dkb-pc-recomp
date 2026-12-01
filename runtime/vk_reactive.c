@@ -314,9 +314,9 @@ void vk_reactive_show(VkCommandBuffer cb, VkImageView picture, VkImageView out, 
     run(cb, &R.view, VIEW_BINDS, (VkImageView[]){picture, R.mask_img.view, out}, 3, size, sizeof size, ow, oh);
 }
 
-void vk_reactive_idle_release(void) {
+void vk_reactive_idle_release(const char *what) {
     char why[64];
-    snprintf(why, sizeof why, "FSR 3.1 not used for %u frames", TEMPORAL_IDLE_FRAMES);
+    snprintf(why, sizeof why, "%s for %u frames", what, TEMPORAL_IDLE_FRAMES);
     let_go(why);
 }
 

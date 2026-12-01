@@ -796,7 +796,8 @@ void vk_fsr3_idle_release(void) {
     G.rw = G.rh = G.uw = G.uh = 0;
     rt_log("fsr3: not used for %u frames: its images let go; the next upscale with it makes them again",
            TEMPORAL_IDLE_FRAMES);
-    vk_reactive_idle_release();   // the reactive mask's images, which only FSR 3.1 takes, go with them
+    // The reactive mask's images, which only FSR 3.1 takes, go with them
+    vk_reactive_idle_release("FSR 3.1 not used");
 }
 
 void vk_fsr3_release(void) {   // device idle

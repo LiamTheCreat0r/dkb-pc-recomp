@@ -149,7 +149,9 @@ FSR 4 library tried (fsr4-vk 4.1.1) showed no visible change with either mask fo
 both, and DLSS was not tried.
 The mask's images (about 5 bytes a render pixel) go when `reactive_mask` is set to `off` while FSR 3.1 runs, and when
 FSR 3.1 lets its own images go after 120 frames without being chosen (DLSS, FSR 4 or no temporal upscaler), each time
-with a `reactive: ...: the WxH mask images let go` line; the next frame with the mask makes them again.
+with a `reactive: ...: the WxH mask images let go` line that names the reason, `reactive: FSR 3.1 not used for 120
+frames: ...`, or `reactive: no upscaler chosen for 120 frames: ...` when no temporal upscaler is chosen and FSR 3.1
+holds no images of its own to let go; the next frame with the mask makes them again.
 
 ## Fetching `nvngx_dlss.dll` and `nvngx_dlssg.dll` with the setup
 

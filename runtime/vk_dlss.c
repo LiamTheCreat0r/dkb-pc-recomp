@@ -976,7 +976,7 @@ static void dlss_idle_release(uint64_t fence) { (void)fence; }
 static void inputs_idle_release(void) {
     vk_fsr3fi_note(NULL, 0, 0);
     drop_inputs();
-    vk_reactive_idle_release();
+    vk_reactive_idle_release("no upscaler chosen");   // the mask images go only here when FSR 3.1 holds none
     rt_log("temporal: no upscaler chosen for %u frames: the motion-vector and depth images let go; the next upscale "
            "makes them again", TEMPORAL_IDLE_FRAMES);
 }
