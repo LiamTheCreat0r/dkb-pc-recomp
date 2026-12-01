@@ -28,7 +28,8 @@ SHA-256 is in the superblock. `tools/extract_nup.py` reads it (an independent re
   content from all. It refuses two bases, a package given twice, and an update or add-on content whose title id does
   not belong to the base's program (`dkb.nup_invalid`). The record of the install keeps the first file as `nup` and
   the others as `nup_extra`; the data step's key also names every file and its size, so adding or swapping a file
-  runs it again. `--source` and RecompLauncher's manifest take one path, so they stay with one file.
+  runs it again. RecompLauncher's Easy Setup passes the base archive with `--source` and each separately selected
+  update or DLC archive with `--nup`. An extracted ExeFS/RomFS folder must already contain the desired update.
 - Preflight reads only the table of contents: the target by the recorded SHA-256 of `main`, every pinned ExeFS hash
   against its record, and the RomFS file list (path, size, SHA-256) in the form a loose folder gives, so the identity
   of the data step is the same as for the same files in a folder. An update that is neither target stops with

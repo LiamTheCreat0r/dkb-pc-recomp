@@ -12,10 +12,13 @@ the project's own Windows launcher, `DKB-Launcher.exe`, which installs and updat
 
 The package carries `recomplauncher.json` (source: `tools/release/recomplauncher.json`). The launcher reads it and:
 
-1. Asks for your own copy of the game: a `.nup` file, or a folder with `exefs/` and `romfs/`. Base 1.0.0 and update
-   3.2.0 are both accepted.
-2. Runs the prepare step with `--prepare --source <copy> --dest <package folder>/game` using `DKB-Setup.exe` on
-   Windows, `setup.sh` on Linux or `setup.command` on macOS. The profile allows 4 hours for the build.
+1. Asks for your own copy of the game, either a `.nup` file or a folder containing `exefs/` and `romfs/`.
+   Both base 1.0.0 and update 3.2.0 are supported. If you have a base archive, you can select a separate 3.2.0
+   update and DLC file in **Add-ons**. Leave a slot empty when that content is already in your archive. For an
+   extracted folder, leave both slots empty. Choose the update before the first build if you want 3.2.0.
+   Switching an existing 1.0.0 install to 3.2.0 requires a fresh game folder.
+2. Runs `--prepare --source <copy> --dest <package folder>/game`, adding one `--nup=<file>` per selected add-on.
+   It uses `DKB-Setup.exe` on Windows, `setup.sh` on Linux or `setup.command` on macOS.
 3. Starts the installed game. The Windows and bundled Linux installers take `--play <package folder>/game`.
    The Linux and macOS source packages start `play.sh`.
 4. Backs up `game/profile` (the saves).
