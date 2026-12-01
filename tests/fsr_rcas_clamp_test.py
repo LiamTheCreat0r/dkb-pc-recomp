@@ -1,9 +1,9 @@
 """RCAS reads inside its source image (runtime/shaders/fsr_rcas.comp FsrRcasLoadF), without game files or a GPU.
 
-RCAS reads the pixel p and its four neighbours p +- 1, and both of its uses (the window scaling's FSR 1, vk_fsr.c, and
-FSR 3.1's sharpening, vk_fsr3.c via vk_fsr_rcas) dispatch whole 16x16 groups over the image's edges, so FsrRcasLoadF
-clamps p to the image. This reads the committed SPIR-V (runtime/fsr_rcas_spv.h, built from the shader by
-tools/build_shaders.py, which --check keeps in step with it) and checks that the module queries the image's size
+RCAS reads the pixel p and its four neighbours p +- 1, so every pixel on the image's four edges reads one texel outside
+it, in both of its uses (the window scaling's FSR 1, vk_fsr.c, and FSR 3.1's sharpening, vk_fsr3.c via vk_fsr_rcas),
+and FsrRcasLoadF clamps p to the image. This reads the committed SPIR-V (runtime/fsr_rcas_spv.h, built from the shader
+by tools/build_shaders.py, which --check keeps in step with it) and checks that the module queries the image's size
 (OpImageQuerySizeLod or OpImageQuerySize), that it fetches texels, and that every OpImageFetch coordinate is produced by
 a clamp whose upper bound derives from that size query: an OpExtInst GLSL.std.450 SClamp or UClamp, an SMin or UMin
 with the size on one side (under an SMax or UMax for the lower bound), or an OpCompositeConstruct of such components.
