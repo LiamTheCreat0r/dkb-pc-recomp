@@ -114,6 +114,7 @@ const MtlCompute *mtl_pipeline_compute(const GfxShader *cs);
 id<MTLDepthStencilState> mtl_depth_stencil(const ds_st *ds, const uint32_t vmask[2], const uint32_t wmask[2], int depth,
                                            int stencil);
 void mtl_pipeline_counts(uint64_t *rbuilt, uint64_t *rfailed, uint64_t *cbuilt, uint64_t *cfailed);
+void mtl_keys_note(const struct VkPipeState *s);   // mtl_tools.m: a draw built this render pipeline; recorded for the next boot
 
 // ---- mtl_present.m: the queue's residency set. Every buffer and texture the GPU reads is added once; the set's
 // changes are committed before the next command buffer commits.

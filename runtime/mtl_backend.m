@@ -219,9 +219,6 @@ static int mtl_hdr10(void) { return 0; }   // the layer is BGRA8 sRGB for now
 // picture, as with the null back end.
 static void mtl_splash(int when) { (void)when; }
 
-static void mtl_nothing(void) {}
-
-static void mtl_boot_async(void) {}
 
 
 static void mtl_thumbs_enable(int n) { (void)n; }
@@ -255,8 +252,8 @@ const GfxBackend gfx_metal_backend = {
     .window_hdr10 = mtl_hdr10,
     .splash = mtl_splash,
     .boot_async = mtl_boot_async,
-    .boot_prewarm = mtl_nothing,
-    .save = mtl_nothing,
+    .boot_prewarm = mtl_boot_prewarm,
+    .save = mtl_keys_flush,
     .exit_wait = mtl_exit_wait_q,
     .exit_release = mtl_exit_release,
     .shader_tool = mtl_shader_tool,   // mtl_tools.m

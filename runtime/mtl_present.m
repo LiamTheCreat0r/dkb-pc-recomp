@@ -368,6 +368,7 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
     [dr present];
     g_frame = next;
     mtl_memory_frame(next > 2 ? next - 2 : 0);
+    if (next % 600 == 0) mtl_keys_flush();   // the pipelines met so far, for the next boot's warm-up (mtl_tools.m)
 }
 
 // One present (the present thread). Skipped while the window has no area; the resize mark stays for the restore.

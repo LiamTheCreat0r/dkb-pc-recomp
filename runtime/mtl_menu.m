@@ -109,7 +109,7 @@ void mtl_menu_draw(id<MTL4RenderCommandEncoder> enc, int slot) {
     uint64_t t0 = plat_now_ns();
     float disp[4];
     int n = menu_draw_lists(disp);
-    if (n <= 0 || disp[2] <= 0 || disp[3] <= 0) return;
+    if (!g_font || n <= 0 || disp[2] <= 0 || disp[3] <= 0) return;   // no atlas yet: nothing the lists can show
     uint64_t vbytes = 0, ibytes = 0;
     for (int i = 0; i < n; i++) {
         uint32_t nv, ni;

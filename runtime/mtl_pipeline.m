@@ -328,6 +328,7 @@ const MtlPipe *mtl_pipeline_graphics(const VkPipeState *s) {
     if (e->pipe.pso) n_rbuilt++;
     else n_rfailed++;
     plat_mutex_unlock(&rlock);
+    if (e->pipe.pso) mtl_keys_note(s);
     return e->pipe.pso ? &e->pipe : NULL;
 }
 
