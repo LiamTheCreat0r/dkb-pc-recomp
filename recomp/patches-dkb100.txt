@@ -58,6 +58,10 @@ site dkbwide main 5ada00 5280ca80 @page:x0 b9410400
 # size from page +0x110. x9 is overwritten right after it is stored, so it is free scratch.
 site dkbwide main 458adc 52a19009 @page:x9 b9411129
 
+# In the same framework init, the docked size comes from the virtual-display getters. The separate handheld size is
+# normally 1920x1080. Store the fitted pair from runtime/dkb_wide.c dkb_wide_init. The next instruction replaces x8.
+site dkbwide main 458b40 f80543e8 @page:x8 f9409908 f80543e8
+
 # al::CameraPoseUpdater constructor, the default perspective aspect at +0x100.
 # The following MOVK preserves the original upper packed FOV word.
 site dkbwide main 522e44 f2a7fc68 @page:x8 b9410908

@@ -282,6 +282,19 @@ void dkb_wide_init(void) {
     float factor = aspect / (16.0f / 9.0f);
     memcpy(page + 0x100, &width, 4);
     memcpy(page + 0x104, &height, 4);
+    // The framework sets its handheld frame separately from the virtual display that sizes the window texture.
+    // Fit its native 16:9 frame inside that texture so its viewport and window crop can both be drawn in full.
+    uint32_t handheld[2] = {1920, 1080};
+    if (width < 1920 || height < 1080) {
+        if (width * 9 <= height * 16) {
+            handheld[0] = width;
+            handheld[1] = (width * 9 / 16) & ~1u;
+        } else {
+            handheld[0] = (height * 16 / 9) & ~1u;
+            handheld[1] = height;
+        }
+    }
+    memcpy(page + 0x130, handheld, sizeof handheld);
     memcpy(page + 0x108, &aspect, 4);
     memcpy(page + 0x10c, &factor, 4);
     uint32_t pool = dkb_wide_pool_bytes(width, height);

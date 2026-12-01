@@ -65,6 +65,9 @@ site dkbwide main 5bf780 5280ca80 @page:x0 b9410400  # 1.0.0 5ada00
 # output overflows that pool (issue 152): take the size from page +0x110. x9 is overwritten right after the store.
 site dkbwide main 53995c 52a19009 @page:x9 b9411129  # 1.0.0 458adc
 
+# The framework's separate handheld size, fitted to the window texture by runtime/dkb_wide.c dkb_wide_init.
+site dkbwide main 5399c0 f80543e8 @page:x8 f9409908 f80543e8  # 1.0.0 458b40
+
 # al::CameraPoseUpdater constructor, the default perspective aspect at +0x100.
 # The following MOVK preserves the original upper packed FOV word.
 site dkbwide main 462504 f2a7fc68 @page:x8 b9410908  # 1.0.0 522e44
