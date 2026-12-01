@@ -99,8 +99,8 @@ def main(argv=None):
                     help='Bananza: the game reads the --romfs folder where it is instead of a 9 GB packed copy in the '
                          'install; the folder must stay there (romfs_dir in dkb.ini)')
     ap.add_argument('--source', type=Path,
-                    help='Bananza: your copy as one path, a .nup file or a folder with exefs/ and romfs/ in it (instead '
-                         'of --nup, or --exefs and --romfs)')
+                    help='Bananza: a .nup file or a folder containing exefs/ and romfs/. With a file, '
+                         'add --nup for each separately dumped update or add-on')
     ap.add_argument('--prepare', action='store_true',
                     help='for RecompLauncher (recomplauncher.json): print "progress <0..1> <text>" lines instead of '
                          'JSON events')
@@ -122,12 +122,14 @@ def main(argv=None):
                     help='do not ask GitHub for a newer release (also DKB_NO_UPDATE_CHECK=1)')
     args = ap.parse_args(argv)
     if args.source:
-        if args.nup or args.exefs or args.romfs:
-            ap.error('--source replaces --nup, --exefs and --romfs')
+        if args.exefs or args.romfs:
+            ap.error('--source replaces --exefs and --romfs')
         found = source_inputs(args.source)
         if found is None:
             ap.error(f'--source {args.source}: neither a .nup file nor a folder with exefs/ and romfs/ in it')
-        args.nup, args.exefs, args.romfs = found
+        archive, args.exefs, args.romfs = found
+        if archive:
+            args.nup = [archive, *(args.nup or [])]
 
     if args.delete_saves and not args.uninstall:
         ap.error('--delete-saves needs --uninstall')

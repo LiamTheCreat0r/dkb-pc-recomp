@@ -13,11 +13,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from installer import ini, runner, state, steps  # noqa: E402
-from installer.cli import source_inputs  # noqa: E402
+from installer.cli import main as cli_main, source_inputs  # noqa: E402
 from installer.events import LauncherReporter, Reporter  # noqa: E402
 from installer.layout import Layout  # noqa: E402
 
@@ -435,6 +436,33 @@ class SourceTest(unittest.TestCase):
     def test_a_missing_path_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(source_inputs(Path(d) / 'gone.nup'))
+
+    def test_launcher_prepare_with_separately_selected_files(self):
+        profile = json.loads((ROOT / 'tools/release/recomplauncher.json').read_text(encoding='utf-8'))
+        slots = {i['id']: i for i in profile['inputs']}
+        self.assertFalse(slots['game'].get('optional', False))
+        for name in ('update', 'dlc'):
+            self.assertTrue(slots[name]['optional'])
+            self.assertEqual(slots[name]['role'], name)
+        with tempfile.TemporaryDirectory() as d:
+            base, update, dlc = (Path(d) / name for name in ('Base game.nup', 'Title update.nup', 'DLC file.nup'))
+            for path in (base, update, dlc):
+                path.touch()
+            for extras in ({}, {'update': update}, {'dlc': dlc}, {'update': update, 'dlc': dlc}):
+                with self.subTest(extras=list(extras)):
+                    paths = {'install': d, 'input:game': base, **{'input:' + k: v for k, v in extras.items()}}
+                    args = []
+                    for arg in profile['prepare']['args']:
+                        for key, path in paths.items():
+                            arg = arg.replace('{' + key + '}', str(path))
+                        if '{input:' not in arg:  # RecompLauncher omits the whole argument for an unpicked input.
+                            args.append(arg)
+                    with patch('installer.bananza.main', return_value=0) as setup:
+                        self.assertEqual(cli_main(args), 0)
+                    options = setup.call_args.args[0]
+                    self.assertTrue(options.prepare)
+                    self.assertEqual(options.dest, Path(d) / 'game')
+                    self.assertEqual(options.nup, [base, *extras.values()])
 
 
 if __name__ == '__main__':
