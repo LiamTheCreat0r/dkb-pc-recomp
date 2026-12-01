@@ -76,8 +76,13 @@ static id<MTLBuffer> ring_new(uint64_t min) {
 }
 
 // ---- side effects written when the command buffer completes
-enum { FX_EVENT, FX_COUNTER };
-typedef struct { int kind; volatile uint32_t *val; uint32_t mode, value; uint64_t addr, counter, ticks; } Effect;
+enum { FX_EVENT, FX_COUNTER, FX_OCC_RESET, FX_OCC_REPORT };
+// FX_OCC_REPORT: the samples-passed count goes up by the visibility slots [slot0, slot1) of vis (plus one when the
+// segment ran out of slots) and is written to addr (0: only counted)
+typedef struct {
+    int kind; volatile uint32_t *val; uint32_t mode, value; uint64_t addr, counter, ticks;
+    const uint64_t *vis; uint32_t slot0, slot1, overflow;
+} Effect;
 
 // ---- the replay state (vk_exec.h VkExec, the parts this replay uses). NVN state is queue state: it carries over.
 typedef struct {
@@ -95,6 +100,13 @@ typedef struct {
     int nfx, cfx;
     uint64_t fence, ticks;
     int draws_in_pass;
+    uint64_t chunk_t0;               // when the command buffer being recorded began (chunk_commit)
+    int chunk_work;                  // draws and dispatches recorded into it
+    // occlusion counts (op_reset_counter): the submission's visibility buffer and its slots in use, the slot the
+    // draws count into (-1: not counting), the first slot since the last reset or report, and what the open encoder has
+    id<MTLBuffer> vis;
+    uint32_t vis_n, seg0;
+    int occ_slot, occ_sticky, seg_overflow, enc_vis, pass_vis;
     // render targets
     p_set_rt rt;
     int rt_resolved;
@@ -138,7 +150,8 @@ typedef struct {
 static Exec X;
 // Replay counters since the last log (mtl_exec_frame_log): GfxBackend.exec_frame's, and why draws were skipped.
 static GfxExecFrame F;
-static uint64_t skip_shader, skip_pipe, skip_geom, skip_off, skip_pass, uploads;
+static uint64_t skip_shader, skip_pipe, skip_geom, skip_off, skip_pass, uploads, chunks, pass_cuts;
+static uint64_t cond_off;   // conditional renders that turned rendering off
 static PlatMutex g_lock = PLAT_MUTEX_INIT;   // one submission's replay at a time
 static int g_init;
 static id<MTLBuffer> g_zero;                 // 64 KiB of zeros: unbacked bindings and the zero vertex attribute
@@ -157,6 +170,7 @@ static void init_once(void) {
     memset(g_zero.contents, 0, 65536);
     mtl_residency_add(g_zero);
     vk_pipe_state_defaults(&X.pipe);
+    X.occ_slot = X.enc_vis = -1;
     X.depth_range[1] = 1.0f;
     for (int f = 0; f < 2; f++) X.st_vmask[f] = X.st_wmask[f] = 0xff;
 }
@@ -200,9 +214,62 @@ static void encoders_end(void) {
     if (X.comp) [X.comp endEncoding], X.comp = nil;
 }
 
+// A long submission goes to the GPU in pieces: the command buffer recorded so far is committed once it holds work and
+// CHUNK_NS have passed, between two encoders, and the replay goes on in a new one from the same allocator. The GPU then
+// runs the start of the game's frame while the rest is still being replayed, instead of waiting for the whole replay.
+// Every encoder begins with a queue barrier (full_barrier), so the order across the pieces is the order within one; the
+// submission's side effects, scratch and kept objects stay with its last piece (mtl_exec_submit).
+#define CHUNK_NS 2000000ull   // measured on the first area: 1 ms costs more replay time, 4 ms and no cut in a pass more frame time
+#define CUT_DRAWS 32           // a pass is cut only after this many draws
+
+// DKB_TRACE=perf: GPU busy time from the commit feedback of every command buffer, overlaps counted once (perf_gpu_stats)
+static PlatMutex g_gpu_lock = PLAT_MUTEX_INIT;
+static double g_gpu_end;                   // the latest end seen, in the feedback's seconds
+static uint64_t g_gpu_ns, g_gpu_parts;     // since the last perf line
+static void gpu_note(id<MTL4CommitFeedback> f) {
+    double a = f.GPUStartTime, b = f.GPUEndTime;
+    if (!(b > a)) return;
+    plat_mutex_lock(&g_gpu_lock);
+    if (a < g_gpu_end) a = g_gpu_end;
+    if (b > a) g_gpu_ns += (uint64_t)((b - a) * 1e9);
+    if (b > g_gpu_end) g_gpu_end = b;
+    g_gpu_parts++;
+    plat_mutex_unlock(&g_gpu_lock);
+}
+static void gpu_stats(PerfGpu *out) {
+    plat_mutex_lock(&g_gpu_lock);
+    out->have_gpu = 1, out->gpu_ns = g_gpu_ns, out->gpu_parts = g_gpu_parts;
+    g_gpu_ns = g_gpu_parts = 0;
+    plat_mutex_unlock(&g_gpu_lock);
+}
+static MTL4CommitOptions *commit_options(void) {
+    if (!perf_gpu_timing()) return nil;
+    if (!perf_gpu_stats) perf_gpu_stats = gpu_stats;
+    MTL4CommitOptions *o = [MTL4CommitOptions new];
+    [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { gpu_note(f); }];
+    return o;
+}
+
+static void chunk_commit(void) {
+    if (X.chunk_work == 0 || plat_now_ns() - X.chunk_t0 < CHUNK_NS) return;
+    encoders_end();
+    [X.cb endCommandBuffer];
+    mtl_residency_commit();
+    [X.keep addObject:X.cb];
+    id<MTL4CommandBuffer> list[] = {X.cb};
+    MTL4CommitOptions *o = commit_options();
+    if (o) [mtl_queue() commit:list count:1 options:o];
+    else [mtl_queue() commit:list count:1];
+    X.cb = [mtl_device() newCommandBuffer];
+    [X.cb beginCommandBufferWithAllocator:X.alloc];
+    X.chunk_t0 = plat_now_ns(), X.chunk_work = 0;
+    chunks++;
+}
+
 static id<MTL4ComputeCommandEncoder> compute(void);
 static id<MTL4ComputeCommandEncoder> compute(void) {
     pass_end();
+    if (!X.comp) chunk_commit();
     if (!X.comp) {
         X.comp = [X.cb computeCommandEncoder];
         full_barrier(X.comp);
@@ -304,6 +371,7 @@ static int is_int_format(MTLPixelFormat f) {
 
 static void pass_begin(void) {
     if (X.rend) return;
+    chunk_commit();
     rt_resolve();     // first: a target made here queues its upload, which goes before the pass renders into it
     uploads_flush();
     if (X.comp) [X.comp endEncoding], X.comp = nil;
@@ -335,6 +403,8 @@ static void pass_begin(void) {
         X.clear_d = X.clear_s = 0;
         mtl_texture_written(X.depth);
     }
+    X.pass_vis = X.vis != nil, X.enc_vis = -1;
+    if (X.vis) rp.visibilityResultBuffer = X.vis, rp.visibilityResultType = MTLVisibilityResultTypeAccumulate;
     if (!X.ncolor && !X.dview) {
         rp.renderTargetWidth = X.pass_w, rp.renderTargetHeight = X.pass_h;
         rp.defaultRasterSampleCount = X.pipe.samples > 1 ? X.pipe.samples : 1;
@@ -489,6 +559,7 @@ static void clear_draw(int index, const void *v, uint32_t mask, int depth, float
     memcpy(scratch(16, &vg), v ? v : (const uint8_t[16]){0}, 16);
     [X.vtab setAddress:zg atIndex:0];
     [X.ftab setAddress:vg atIndex:0];
+    if (X.enc_vis >= 0) [X.rend setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0], X.enc_vis = -1;
     [X.rend drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     X.draws_in_pass++;
 }
@@ -1137,8 +1208,17 @@ static const MtlPipe *draw_prepare(int prim) {
     uint64_t vsz = 0, fsz = 0;
     uint64_t va = bind_stage(p->vs, NVN_STAGE_VS, &vsz, X.vtab), fa = p->fs ? bind_stage(p->fs, NVN_STAGE_FS, &fsz, X.ftab) : 0;
     if (mtl_texture_pending()) pass_end();
+    // a long pass is cut too, so its first draws reach the GPU while the rest is replayed (chunk_commit); the cut
+    // costs one store and load of its attachments
+    if (X.rend && X.draws_in_pass >= CUT_DRAWS && plat_now_ns() - X.chunk_t0 >= CHUNK_NS) pass_end(), pass_cuts++;
+    if (X.rend && X.occ_slot >= 0 && !X.pass_vis) pass_end();   // counting: the pass needs the visibility buffer
     pass_begin();
     if (!X.rend) return skip_pass++, NULL;
+    if (X.occ_slot != X.enc_vis) {
+        if (X.occ_slot >= 0) [X.rend setVisibilityResultMode:MTLVisibilityResultModeCounting offset:(NSUInteger)X.occ_slot * 8];
+        else [X.rend setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+        X.enc_vis = X.occ_slot;
+    }
     if (X.bound_pso != p->pso) [X.rend setRenderPipelineState:p->pso], X.bound_pso = p->pso;
     [X.vtab setAddress:va ? va : zero_addr() atIndex:MTL_ARG_BUFFER];
     if (vsz) [X.vtab setAddress:vsz atIndex:MTL_SIZES_BUFFER];
@@ -1155,6 +1235,7 @@ static const MtlPipe *draw_prepare(int prim) {
     set_fixed();
     X.draws_in_pass++;
     F.draws++;
+    X.chunk_work++;
     return p;
 }
 
@@ -1425,6 +1506,7 @@ static void op_dispatch(const p_dispatch *d) {
     if (!c->cs->direct) [X.ctab setAddress:ab ? ab : zero_addr() atIndex:MTL_ARG_BUFFER];
     if (sz) [X.ctab setAddress:sz atIndex:MTL_SIZES_BUFFER];
     F.dispatches++;
+    X.chunk_work++;
     [e dispatchThreadgroups:MTLSizeMake((NSUInteger)d->x, (NSUInteger)d->y, (NSUInteger)d->z)
       threadsPerThreadgroup:MTLSizeMake(c->local[0], c->local[1], c->local[2])];
 }
@@ -1747,12 +1829,102 @@ static void op_signal_event(const p_signal_event *p) {
     fx_add((Effect){.kind = FX_EVENT, .val = p->val, .mode = p->mode, .value = p->value});
 }
 
+// ---- occlusion counts (vk_exec_xfer.c reset_counter and report_counter, the same segments): after a SAMPLES_PASSED
+// reset, the draws count the samples that pass into a slot of the submission's visibility buffer (8-byte slots,
+// accumulated over passes, so the cuts and feedback copies that split a pass do not matter). A reset or report closes
+// the segment: on completion, in submission order, a reset zeroes the running count and a report adds its segment's
+// slots to it and writes it to guest memory (NVN counts cumulatively). Counting stops at a report and starts again at
+// the next reset, as in the Vulkan back end; once the game reports twice without a reset it stays on. A submission
+// that ends while counting hands its open segment on as a report that writes nothing.
+#define VIS_SLOTS 8192
+static NSMutableArray *g_free_vis;   // g_ring_lock
+static PlatMutex g_occ_lock = PLAT_MUTEX_INIT;
+static uint64_t g_occ;               // the running samples-passed count, as the completions leave it; g_occ_lock
+static int g_reported;               // reports since the last reset (replay side)
+
+static int vis_slot(void) {
+    if (!X.vis) {
+        plat_mutex_lock(&g_ring_lock);
+        X.vis = g_free_vis.lastObject;
+        if (X.vis) [g_free_vis removeLastObject];
+        plat_mutex_unlock(&g_ring_lock);
+        if (!X.vis) {
+            X.vis = [mtl_device() newBufferWithLength:VIS_SLOTS * 8
+                                              options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+            if (!X.vis) rt_fatal("mtl: out of memory for occlusion counts");
+            mtl_residency_add(X.vis);
+        }
+        memset(X.vis.contents, 0, VIS_SLOTS * 8);   // the passes accumulate into it
+        X.vis_n = 0;
+    }
+    if (X.vis_n >= VIS_SLOTS) return X.seg_overflow = 1, VIS_SLOTS - 1;
+    return (int)X.vis_n++;
+}
+
+static void occ_segment(uint64_t addr) {
+    fx_add((Effect){.kind = FX_OCC_REPORT, .addr = addr, .ticks = X.ticks,
+                    .vis = X.vis ? (const uint64_t *)X.vis.contents : NULL, .slot0 = X.seg0, .slot1 = X.vis ? X.vis_n : 0,
+                    .overflow = (uint32_t)X.seg_overflow});
+    X.seg_overflow = 0;
+}
+
+static void occ_next(int on) {   // a new segment
+    X.occ_slot = on ? vis_slot() : -1;
+    X.seg0 = on ? (uint32_t)X.occ_slot : X.vis_n;
+}
+
+static void op_reset_counter(const p_reset_counter *p) {
+    if (p->type != NVN_COUNTER_TYPE_SAMPLES_PASSED) return;
+    fx_add((Effect){.kind = FX_OCC_RESET});
+    g_reported = 0, X.occ_sticky = 0;
+    occ_next(1);
+}
+
+// Reports whose values the GPU has not written yet, newest last (vk_exec_xfer.c pending): conditional rendering reads
+// a timestamp one as 0 and a samples-passed one as unknown.
+#define PENDING 256
+static struct { uint64_t addr, fence; int unknown; } g_pending[PENDING];
+static unsigned g_pending_head;
+
 static void op_report_counter(const p_report_counter *p) {
-    if (nvn_gpu_only(p->addr)) return;
-    // timestamps: the submission's entry tick (vk_exec_xfer.c counter_cb, Bananza); samples passed: 1 (visible),
-    // until the occlusion queries are replayed
-    fx_add((Effect){.kind = FX_COUNTER, .addr = p->addr,
-                    .counter = p->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? 1 : 0, .ticks = X.ticks});
+    int samples = p->type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+    uint64_t addr = nvn_gpu_only(p->addr) ? 0 : p->addr;
+    g_pending[g_pending_head++ % PENDING].addr = p->addr;
+    g_pending[(g_pending_head - 1) % PENDING].fence = X.fence;
+    g_pending[(g_pending_head - 1) % PENDING].unknown = samples;
+    if (!samples) {   // timestamps: the submission's entry tick (vk_exec_xfer.c counter_cb, Bananza)
+        if (addr) fx_add((Effect){.kind = FX_COUNTER, .addr = addr, .counter = 0, .ticks = X.ticks});
+        return;
+    }
+    occ_segment(addr);
+    if (g_reported++) X.occ_sticky = 1;
+    occ_next(X.occ_sticky);
+}
+
+// 1: *v read, 0: not readable, 2: a samples-passed report not done yet (unknown)
+static int counter_word(uint64_t addr, uint64_t *v) {
+    uint64_t done = mtl_exec_fence_done();
+    for (unsigned k = 1; k <= PENDING && k <= g_pending_head; k++) {   // newest first: the last report to addr decides
+        unsigned i = (g_pending_head - k) % PENDING;
+        if (g_pending[i].addr == addr && g_pending[i].fence > done) return *v = 0, g_pending[i].unknown ? 2 : 1;
+    }
+    const void *p = nvn_gpu_only(addr) ? NULL : mtl_mem_host(addr, sizeof *v);
+    if (!p) return 0;
+    memcpy(v, p, sizeof *v);
+    return 1;
+}
+
+static void op_render_cond(const p_render_cond *c) {
+    uint64_t x, y;
+    int rx = counter_word(c->addr, &x), ry = counter_word(c->addr + 16, &y);
+    if (!rx || !ry) {
+        WARN("conditional render counters at %#llx are not readable: rendering", (unsigned long long)c->addr);
+        X.render_disabled = 0;
+        return;
+    }
+    if (rx == 2 || ry == 2) X.render_disabled = 0;   // a samples-passed count not done yet
+    else X.render_disabled = c->mode == 0 ? x != y : x == y;
+    cond_off += X.render_disabled;
 }
 
 // ---- the op loop (vk_exec.c vk_exec_record)
@@ -1892,9 +2064,9 @@ static void replay(uint64_t handle) {
         case OP_CLEAR_TEX: op_clear_tex(a); break;
         case OP_SIGNAL_EVENT: op_signal_event(a); break;
         case OP_REPORT_COUNTER: op_report_counter(a); break;
-        case OP_RESET_COUNTER: break;
+        case OP_RESET_COUNTER: op_reset_counter(a); break;
         case OP_RENDER_ENABLE: X.render_disabled = !((const p_flag *)a)->value; break;
-        case OP_RENDER_COND: WARN("conditional rendering is not replayed: such draws always run"); break;
+        case OP_RENDER_COND: op_render_cond(a); break;
         default: WARN("op %s is not replayed yet", nvn_op_name(h->op)); break;
         }
         h = nvn_op_next(h);
@@ -1902,12 +2074,15 @@ static void replay(uint64_t handle) {
 }
 
 // ---- submissions
+static uint64_t g_draws_total, g_draws_mark;   // draws replayed over the run (perf_replay_totals); g_lock
+static int fence_wait(uint64_t value, uint64_t timeout_ns);
 typedef struct {
     uint64_t fence;
     Effect *fx;
     int nfx;
     NSMutableArray *rings, *keep;
     id<MTL4CommandAllocator> alloc;
+    id<MTLBuffer> vis;
 } Done;
 
 static NSMutableArray *g_free_allocs;
@@ -1922,6 +2097,18 @@ static void completed(Done *d, NSError *err) {
         if (e->kind == FX_EVENT) {
             if (e->mode == NVN_EVENT_SIGNAL_MODE_ADD) __atomic_fetch_add(e->val, e->value, __ATOMIC_RELEASE);
             else __atomic_store_n(e->val, e->value, __ATOMIC_RELEASE);
+        } else if (e->kind == FX_OCC_RESET) {
+            plat_mutex_lock(&g_occ_lock);
+            g_occ = 0;
+            plat_mutex_unlock(&g_occ_lock);
+        } else if (e->kind == FX_OCC_REPORT) {
+            uint64_t n = e->overflow;
+            for (uint32_t k = e->slot0; e->vis && k < e->slot1; k++) n += e->vis[k];
+            plat_mutex_lock(&g_occ_lock);
+            uint64_t rec[2] = {g_occ += n, e->ticks};
+            plat_mutex_unlock(&g_occ_lock);
+            void *p = e->addr ? mtl_mem_host(e->addr, 16) : NULL;
+            if (p) memcpy(p, rec, 16);
         } else {
             uint64_t rec[2] = {e->counter, e->ticks};
             void *p = mtl_mem_host(e->addr, 16);
@@ -1932,8 +2119,9 @@ static void completed(Done *d, NSError *err) {
     plat_mutex_lock(&g_ring_lock);
     [g_free_rings addObjectsFromArray:d->rings];
     if (d->alloc) [g_free_allocs addObject:d->alloc];
+    if (d->vis) [g_free_vis addObject:d->vis];
     plat_mutex_unlock(&g_ring_lock);
-    d->rings = nil, d->keep = nil, d->alloc = nil;
+    d->rings = nil, d->keep = nil, d->alloc = nil, d->vis = nil;
     plat_mutex_lock(&g_done_lock);
     if (d->fence > g_done) g_done = d->fence;
     plat_cond_broadcast(&g_done_cv);
@@ -1955,7 +2143,7 @@ static id<MTL4ArgumentTable> new_table(int direct) {
 uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_ticks) {
     if (!mtl_device_init()) rt_fatal("gfx: DKB_GPU=metal needs a Metal 4 GPU (macOS 26 or later on Apple silicon)");
     plat_mutex_lock(&g_lock);
-    uint64_t fence;
+    uint64_t fence, t0 = perf_begin();
     @autoreleasepool {
         init_once();
         if (!g_free_allocs) g_free_allocs = [NSMutableArray array];
@@ -1976,7 +2164,12 @@ uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_tick
         usnap_reset();
         X.ticks = submitted_ticks;
         X.rt_resolved = 0;   // the targets' textures may have been made again since
+        X.chunk_t0 = plat_now_ns(), X.chunk_work = 0;
+        if (!g_free_vis) g_free_vis = [NSMutableArray array];
+        X.vis = nil, X.vis_n = 0, X.seg0 = 0, X.seg_overflow = 0;
+        if (X.occ_slot >= 0) occ_next(1);   // counting goes on into this submission's buffer
         fence = ++g_submitted;
+        X.fence = fence;
         F.submits++;
         mtl_texture_new_epoch();
         for (int i = 0; i < n; i++)
@@ -1984,21 +2177,39 @@ uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_tick
         clears_flush();
         uploads_flush();
         encoders_end();
+        if (X.occ_slot >= 0) occ_segment(0);   // the open segment's counts so far
         [X.cb endCommandBuffer];
         mtl_residency_commit();
         Done *d = calloc(1, sizeof *d);
-        d->fence = fence, d->fx = X.fx, d->nfx = X.nfx, d->rings = X.rings, d->keep = X.keep, d->alloc = alloc;
+        d->fence = fence, d->fx = X.fx, d->nfx = X.nfx, d->rings = X.rings, d->keep = X.keep, d->alloc = alloc, d->vis = X.vis;
         MTL4CommitOptions *o = [MTL4CommitOptions new];
-        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { completed(d, f.error); }];
+        int timed = perf_gpu_timing();
+        if (timed && !perf_gpu_stats) perf_gpu_stats = gpu_stats;
+        [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+            if (timed) gpu_note(f);
+            completed(d, f.error);
+        }];
         id<MTL4CommandBuffer> list[] = {X.cb};
         [mtl_queue() commit:list count:1 options:o];
-        X.cb = nil, X.alloc = nil, X.keep = nil, X.rings = nil, X.ring = nil, X.fx = NULL;
+        X.cb = nil, X.alloc = nil, X.keep = nil, X.rings = nil, X.ring = nil, X.fx = NULL, X.vis = nil;
     }
+    g_draws_total += F.draws - g_draws_mark, g_draws_mark = F.draws;
+    perf_replay_totals(g_draws_total, 0, 0);
+    perf_replay(t0);
     plat_mutex_unlock(&g_lock);
     return fence;
 }
 
 int mtl_exec_fence_wait(uint64_t value, uint64_t timeout_ns) {
+    if (mtl_exec_fence_done() >= value) return 1;
+    uint64_t t0 = perf_begin();
+    int ok = fence_wait(value, timeout_ns);
+    perf_end(PERF_FENCE, t0);
+    perf_gpu_wait(t0);
+    return ok;
+}
+
+static int fence_wait(uint64_t value, uint64_t timeout_ns) {
     uint64_t end = timeout_ns == UINT64_MAX ? UINT64_MAX : plat_now_ns() + timeout_ns;
     plat_mutex_lock(&g_done_lock);
     while (g_done < value) {
@@ -2090,14 +2301,21 @@ void mtl_exec_frame_log(uint64_t frame, const tex_t *presented) {
     if (frame > 3 && frame % 600) return;
     plat_mutex_lock(&g_lock);
     rt_log("mtl: frame %llu: %llu submits, %llu passes, %llu of %llu draws (skipped: %llu shader, %llu pipeline, %llu "
-           "geometry, %llu render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies",
+           "geometry, %llu render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies, %llu early commits (%llu in a pass), %llu conditional renders off",
            (unsigned long long)frame, (unsigned long long)F.submits, (unsigned long long)F.passes,
            (unsigned long long)F.draws, (unsigned long long)F.draws_seen, (unsigned long long)skip_shader,
            (unsigned long long)skip_pipe, (unsigned long long)skip_geom, (unsigned long long)skip_off, (unsigned long long)skip_pass,
            (unsigned long long)F.dispatches, (unsigned long long)F.clears, (unsigned long long)uploads,
-           (unsigned long long)twin_copies);
+           (unsigned long long)twin_copies, (unsigned long long)chunks, (unsigned long long)pass_cuts, (unsigned long long)cond_off);
+    uint64_t sb, sf, rb, rf, cb, cf;
+    mtl_shader_counts(&sb, &sf);
+    mtl_pipeline_counts(&rb, &rf, &cb, &cf);
+    rt_log("mtl: frame %llu: built so far: %llu shader variants (%llu failed), %llu render and %llu compute pipelines "
+           "(%llu and %llu failed)", (unsigned long long)frame, (unsigned long long)sb, (unsigned long long)sf,
+           (unsigned long long)rb, (unsigned long long)cb, (unsigned long long)rf, (unsigned long long)cf);
     memset(&F, 0, sizeof F);
-    skip_shader = skip_pipe = skip_geom = skip_off = skip_pass = uploads = twin_copies = 0;
+    g_draws_mark = 0;
+    skip_shader = skip_pipe = skip_geom = skip_off = skip_pass = uploads = twin_copies = chunks = pass_cuts = cond_off = 0;
     plat_mutex_unlock(&g_lock);
 }
 
