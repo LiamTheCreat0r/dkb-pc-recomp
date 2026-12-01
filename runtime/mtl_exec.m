@@ -100,6 +100,7 @@ typedef struct {
     int nfx, cfx;
     uint64_t fence, ticks;
     int draws_in_pass;
+    uint64_t att_wser[9];            // g_draw_ser of the last draw that wrote each attachment (colour 0-7, depth)
     uint64_t chunk_t0;               // when the command buffer being recorded began (chunk_commit)
     int chunk_work;                  // draws and dispatches recorded into it
     // occlusion counts (op_reset_counter): the submission's visibility buffer and its slots in use, the slot the
@@ -152,6 +153,7 @@ static Exec X;
 static GfxExecFrame F;
 static uint64_t skip_shader, skip_pipe, skip_geom, skip_off, skip_pass, uploads, chunks, pass_cuts;
 static uint64_t cond_off;   // conditional renders that turned rendering off
+static uint64_t g_draw_ser, g_twin_epoch = 1;   // feedback twins (feedback_view): draws, other writes
 static PlatMutex g_lock = PLAT_MUTEX_INIT;   // one submission's replay at a time
 static int g_init;
 static id<MTLBuffer> g_zero;                 // 64 KiB of zeros: unbacked bindings and the zero vertex attribute
@@ -284,6 +286,7 @@ static id<MTL4ComputeCommandEncoder> compute(void) {
 // Queued texture uploads go before the work that samples them: outside a pass.
 static void uploads_flush(void) {
     if (!mtl_texture_pending()) return;
+    g_twin_epoch++;   // an upload may rewrite an attached image (feedback_view)
     uploads++;
     int reopen = X.rend != nil;
     id<MTL4ComputeCommandEncoder> c = compute();
@@ -945,9 +948,19 @@ static uint64_t ssbo_addr(int st, const GfxShaderRes *r, uint32_t *bytes) {
 // scene buffer they draw into and came out dark). The attachment is copied to a twin outside the pass, which goes on
 // with its contents loaded, and the draw samples the twin: the copy holds what the pass drew so far, as Maxwell's read
 // would. One twin per attachment image, made at its first loop.
-typedef struct Twin { struct Twin *next; __unsafe_unretained id<MTLTexture> base; id<MTLTexture> keep, twin; } Twin;
+// A twin stays current while nothing has written its image since the copy: no draw whose pipeline writes the image's
+// attachment (MtlPipe.wmask; the depth attachment counts every draw), and no other command that may write a texture
+// (g_twin_epoch moves with clears, copies, dispatches, uploads and target changes). Draws that sample one target while
+// writing the others (the scene's decals over the G-buffer, about 26 copies a frame in the first area) then share one
+// copy, and the pass goes on instead of ending for each.
+typedef struct Twin {
+    struct Twin *next;
+    __unsafe_unretained id<MTLTexture> base;
+    id<MTLTexture> keep, twin;
+    uint64_t at, epoch;   // g_draw_ser and g_twin_epoch at the copy; at 0: never copied
+} Twin;
 static Twin *g_twins;
-static uint64_t twin_copies;
+static uint64_t twin_copies, twin_reused;
 
 static id<MTLTexture> base_of(id<MTLTexture> t) { return t.parentTexture ? t.parentTexture : t; }
 
@@ -960,15 +973,16 @@ static int same_level(id<MTLTexture> a, id<MTLTexture> t) {
            (a.textureType == MTLTextureType3D && t.textureType == MTLTextureType3D);
 }
 
+// 1 + the attachment t's image is bound to (colour 0-7, depth 8), 0 when it is not attached
 static int attached(id<MTLTexture> t) {
     id<MTLTexture> base = base_of(t);
     for (uint32_t i = 0; i < X.ncolor; i++)
-        if (X.cview[i] && base_of(X.cview[i]) == base && same_level(X.cview[i], t)) return 1;
-    return X.dview && base_of(X.dview) == base && same_level(X.dview, t);
+        if (X.cview[i] && base_of(X.cview[i]) == base && same_level(X.cview[i], t)) return (int)i + 1;
+    return X.dview && base_of(X.dview) == base && same_level(X.dview, t) ? 9 : 0;
 }
 
 // The view t of an attached image as the same view of its twin, after copying the image (open pass ended).
-static id<MTLTexture> feedback_view(id<MTLTexture> t) {
+static id<MTLTexture> feedback_view(id<MTLTexture> t, int att) {
     id<MTLTexture> base = base_of(t);
     Twin *w = g_twins;
     while (w && w->base != base) w = w->next;
@@ -984,8 +998,12 @@ static id<MTLTexture> feedback_view(id<MTLTexture> t) {
         w = calloc(1, sizeof *w);
         w->base = base, w->keep = base, w->twin = tw, w->next = g_twins, g_twins = w;
     }
-    [compute() copyFromTexture:base toTexture:w->twin];
-    twin_copies++;
+    if (w->at && w->epoch == g_twin_epoch && X.att_wser[att - 1] <= w->at) twin_reused++;
+    else {
+        [compute() copyFromTexture:base toTexture:w->twin];
+        twin_copies++;
+        w->at = ++g_draw_ser, w->epoch = g_twin_epoch;
+    }
     if (t == base) return w->twin;
     NSUInteger slices = t.arrayLength * (t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? 6 : 1);
     id<MTLTexture> v = [w->twin newTextureViewWithPixelFormat:t.pixelFormat textureType:t.textureType
@@ -1104,8 +1122,9 @@ static uint64_t bind_stage(const MtlShader *m, int st, uint64_t *sizes_gpu, id<M
                         *tm = (TexMemo){.h = h, .pool = X.tex_pool.addr, .samp_pool = X.samp_pool.addr, .gen = tex_gen, .type = r->type,
                                         .separate = r->separate != 0, .used = 1, .t = t, .s = s};
                 }
-                if (t && !img && st != NVN_STAGE_CS && attached(t)) {   // a feedback loop
-                    id<MTLTexture> tw = feedback_view(t);
+                int att = t && !img && st != NVN_STAGE_CS ? attached(t) : 0;
+                if (att) {   // a feedback loop
+                    id<MTLTexture> tw = feedback_view(t, att);
                     if (tw) t = tw;
                 }
                 if (!t) t = mtl_texture_dummy(r->type, img);
@@ -1247,6 +1266,10 @@ static const MtlPipe *draw_prepare(int prim) {
     }
     if (p->zero) [X.vtab setAddress:zero_addr() atIndex:MTL_VBUF_ZERO];
     set_fixed();
+    uint64_t ser = ++g_draw_ser;   // what this draw writes (feedback_view)
+    for (uint32_t i = 0; i < X.ncolor && i < 8; i++)
+        if (p->wmask >> (4 * i) & 0xf) X.att_wser[i] = ser;
+    X.att_wser[8] = ser;
     X.draws_in_pass++;
     F.draws++;
     X.chunk_work++;
@@ -2093,9 +2116,9 @@ static void replay(uint64_t handle) {
         case OP_BEGIN: case OP_WAIT_SYNC: break;
         case OP_JUMP: h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target; continue;
         case OP_CALL: replay(((const p_jump *)a)->target); break;   // DKB_CALL_REF: the called recording, in place
-        case OP_SET_RT: set_rt(a); break;
-        case OP_CLEAR_COLOR: clear_color(a); break;
-        case OP_CLEAR_DS: clear_ds(a); break;
+        case OP_SET_RT: set_rt(a); g_twin_epoch++; break;
+        case OP_CLEAR_COLOR: clear_color(a); g_twin_epoch++; break;
+        case OP_CLEAR_DS: clear_ds(a); g_twin_epoch++; break;
         case OP_BARRIER: pass_end(); break;   // the next encoder starts with a full barrier
         case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
         case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_PUSH_CONST:
@@ -2104,15 +2127,15 @@ static void replay(uint64_t handle) {
         case OP_DRAW: op_draw(a); break;
         case OP_DRAW_IDX: op_draw_idx(a); break;
         case OP_DRAW_IDX_IND: op_draw_idx_ind(a); break;
-        case OP_DISPATCH: clears_flush(); op_dispatch(a); break;
-        case OP_DISPATCH_IND: clears_flush(); op_dispatch_ind(a); break;
+        case OP_DISPATCH: clears_flush(); op_dispatch(a); g_twin_epoch++; break;
+        case OP_DISPATCH_IND: clears_flush(); op_dispatch_ind(a); g_twin_epoch++; break;
         case OP_UPDATE_UB: clears_flush(); op_update_ub(a); break;
-        case OP_COPY_B2B: clears_flush(); op_copy_b2b(a); break;
-        case OP_CLEAR_BUF: clears_flush(); op_clear_buf(a); break;
-        case OP_COPY_B2T: clears_flush(); op_copy_buffer_image(a, 1); break;
-        case OP_COPY_T2B: clears_flush(); op_copy_buffer_image(a, 0); break;
-        case OP_COPY_T2T: clears_flush(); op_copy_t2t(a); break;
-        case OP_CLEAR_TEX: op_clear_tex(a); break;
+        case OP_COPY_B2B: clears_flush(); op_copy_b2b(a); g_twin_epoch++; break;
+        case OP_CLEAR_BUF: clears_flush(); op_clear_buf(a); g_twin_epoch++; break;
+        case OP_COPY_B2T: clears_flush(); op_copy_buffer_image(a, 1); g_twin_epoch++; break;
+        case OP_COPY_T2B: clears_flush(); op_copy_buffer_image(a, 0); g_twin_epoch++; break;
+        case OP_COPY_T2T: clears_flush(); op_copy_t2t(a); g_twin_epoch++; break;
+        case OP_CLEAR_TEX: op_clear_tex(a); g_twin_epoch++; break;
         case OP_SIGNAL_EVENT: op_signal_event(a); break;
         case OP_REPORT_COUNTER: op_report_counter(a); break;
         case OP_RESET_COUNTER: op_reset_counter(a); break;
@@ -2352,12 +2375,12 @@ void mtl_exec_frame_log(uint64_t frame, const tex_t *presented) {
     if (frame > 3 && frame % 600) return;
     plat_mutex_lock(&g_lock);
     rt_log("mtl: frame %llu: %llu submits, %llu passes, %llu of %llu draws (skipped: %llu shader, %llu pipeline, %llu "
-           "geometry, %llu render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies, %llu early commits (%llu in a pass), %llu conditional renders off",
+           "geometry, %llu render off, %llu pass), %llu dispatches, %llu clears, %llu upload batches, %llu feedback copies (%llu reused), %llu early commits (%llu in a pass), %llu conditional renders off",
            (unsigned long long)frame, (unsigned long long)F.submits, (unsigned long long)F.passes,
            (unsigned long long)F.draws, (unsigned long long)F.draws_seen, (unsigned long long)skip_shader,
            (unsigned long long)skip_pipe, (unsigned long long)skip_geom, (unsigned long long)skip_off, (unsigned long long)skip_pass,
            (unsigned long long)F.dispatches, (unsigned long long)F.clears, (unsigned long long)uploads,
-           (unsigned long long)twin_copies, (unsigned long long)chunks, (unsigned long long)pass_cuts, (unsigned long long)cond_off);
+           (unsigned long long)twin_copies, (unsigned long long)twin_reused, (unsigned long long)chunks, (unsigned long long)pass_cuts, (unsigned long long)cond_off);
     uint64_t sb, sf, rb, rf, cb, cf;
     mtl_shader_counts(&sb, &sf);
     mtl_pipeline_counts(&rb, &rf, &cb, &cf);
@@ -2366,7 +2389,7 @@ void mtl_exec_frame_log(uint64_t frame, const tex_t *presented) {
            (unsigned long long)rb, (unsigned long long)cb, (unsigned long long)rf, (unsigned long long)cf);
     memset(&F, 0, sizeof F);
     g_draws_mark = 0;
-    skip_shader = skip_pipe = skip_geom = skip_off = skip_pass = uploads = twin_copies = chunks = pass_cuts = cond_off = 0;
+    skip_shader = skip_pipe = skip_geom = skip_off = skip_pass = uploads = twin_copies = twin_reused = chunks = pass_cuts = cond_off = 0;
     plat_mutex_unlock(&g_lock);
 }
 

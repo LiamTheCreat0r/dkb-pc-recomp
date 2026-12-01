@@ -97,6 +97,7 @@ typedef struct {
     const MtlShader *vs, *fs;
     uint32_t streams;                       // vertex streams the attributes read
     int zero;                               // an attribute reads MTL_VBUF_ZERO
+    uint32_t wmask;                         // colour write mask of target i at bits 4i..4i+3 (0: the draw leaves it)
 } MtlPipe;
 typedef struct {
     id<MTLComputePipelineState> pso;

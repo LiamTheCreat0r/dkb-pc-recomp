@@ -235,7 +235,7 @@ static void rbuild(const RKey *k, MtlPipe *out) {
     fv.alpha_func = k->alpha, fv.alpha_ref = k->alpha_ref, fv.dual_src = k->dsb;
     const MtlShader *vs = mtl_shader(k->vs, &vv), *fs = k->fs ? mtl_shader(k->fs, &fv) : NULL;
     if (!vs || (k->fs && !fs)) return;
-    out->vs = vs, out->fs = fs, out->streams = k->streams, out->zero = k->zero_type != 0;
+    out->vs = vs, out->fs = fs, out->streams = k->streams, out->zero = k->zero_type != 0, out->wmask = k->wmask;
     id<MTL4Compiler> c = compiler();
     if (!c) return;
     @autoreleasepool {
