@@ -10,6 +10,14 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
 - **Ghosting with temporal upscalers**: #599 (reactive mask follow-ups) and #598 (per-object motion vectors for rigid
   meshes and terrain, `objmv = 2`, off by default) by roverdrubber. On the Hilltop Layer with FSR 3.1 the motion pass
   takes 0.5 ms a frame on the replay thread and 0.008 ms of GPU; frame rate unchanged.
+- **Characters in the motion vectors** (#604, roverdrubber): `objmv = 2` now also draws skinned meshes (Donkey Kong,
+  Pauline, every character) with their bone palettes of this frame and the last, for the faces that smeared in #580.
+  #603 keeps NaN and overflow out of the vectors and drops the store's cost without a temporal upscaler; #605 names the
+  reason in the reactive mask's release log; #601 corrects the FSR 4 GPU list and AMD's license note. On the Beat
+  Tunnel with FSR 3.1 on an RTX 5060 Ti: 92.8 skinned draws a frame, 0.127 ms of recording and 0.035 ms of GPU.
+- **#533 (missing soil in the Beat Tunnel)**: the reporter's save and input recording replay with the soil in place
+  here, on current `bananza`, on the 0.5.4 runtime and with the reporter's settings, so the cause lies with the RTX
+  3080 or its driver; a retest with cleared shader caches is asked.
 
 ## 30 November 2026
 

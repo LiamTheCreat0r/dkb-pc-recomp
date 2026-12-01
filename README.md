@@ -36,7 +36,7 @@ macOS preview: [docs/installer.md](docs/installer.md).
 
 On `bananza` for the next release: fewer frame drops while smashing (#582, #588), a field-of-view setting (`fov`, F1
 menu), less ghosting with temporal upscalers through the FSR 3.1 reactive mask and per-object motion vectors (both
-opt-in: `reactive_mask = on`, `objmv = 2`; #594, #598, #599), separate base, update and DLC `.nup` files in setup
+opt-in: `reactive_mask = on`, `objmv = 2`, which now covers characters too; #594, #598, #599, #603, #604), separate base, update and DLC `.nup` files in setup
 (#583), steadier pacing on 4-thread CPUs and about 0.5 GB less system memory on discrete GPUs.
 
 New in 0.5.4:
