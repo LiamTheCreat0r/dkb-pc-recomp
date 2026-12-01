@@ -3,11 +3,12 @@
 // upscalers get camera-only motion vectors (vk_dlss.c vk_temporal_inputs): a character that moves while the camera is
 // still gets the camera's motion, its history shows the old pose, and the face smears. One compute pass at the render
 // size, before the upscale (shaders/reactive_mask.comp), marks the pixels whose picture does not match the last frame's
-// at the place the camera-only vector points to, and FSR 3.1 takes that mask through its transparency-and-composition
-// input (vk_fsr3.c evaluate), which tightens the clamp of the history to this frame's neighbourhood and ends its locks
-// there. view shows the mask in red over the picture in grey in place of the picture (shaders/reactive_view.comp); ab
-// turns the mask on in the B blocks of DKB_AB only, to compare the picture with and without it at nearly the same
-// moment.
+// at the place the motion vector points to, and FSR 3.1 takes that mask through its transparency-and-composition input
+// (vk_fsr3.c evaluate), which tightens the clamp of the history to this frame's neighbourhood and ends its locks there.
+// With objmv the rigid meshes and terrain that moved have their own vectors in the same image, drawn before this pass
+// (vk_objmv_pass.c, from vk_temporal_inputs), so the mask is left with what still has the camera's. view shows the
+// mask in red over the picture in grey in place of the picture (shaders/reactive_view.comp); ab turns the mask on in
+// the B blocks of DKB_AB only, to compare the picture with and without it at nearly the same moment.
 //
 // The pass keeps the last frame's blurred luma at the render size (two images, used in turn). A frame after a gap, a
 // size change or a history reset compares nothing, and its mask is 0. Its GPU time is measured with two timestamps and

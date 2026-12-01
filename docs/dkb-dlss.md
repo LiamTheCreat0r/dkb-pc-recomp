@@ -56,6 +56,7 @@ makes the inputs DLSS needs.
   of the surface behind it. DLSS rejects much of the wrong history there, but animated characters can still leave a
   faint trail or smear, most of all when the camera follows a fast character. The pass assumes the scene viewport
   covers the whole depth image; a scene drawn into part of it (a split view, a letterbox) would get wrong vectors.
+  `objmv` (below) adds the objects' own motion for rigid meshes and terrain chunks.
 - History. DLSS keeps its history from frame to frame. It starts again on the first frame, on a change of size (each
   change of the dynamic resolution recreates the DLSS feature, which can hitch), on a new scene depth image and on a
   camera cut (the camera moved more than 20 units or turned more than about 25 degrees in one frame).
@@ -93,6 +94,31 @@ When anything is missing or fails (no NVIDIA GPU, no NGX core, no `nvngx_dlss.dl
 creation fails, an input larger than the output), `dkb.log` gets one line starting with `dlss:` that says why, and
 the game's own upscaler runs for the rest of the run.
 
+### Object motion vectors (`objmv`, issue #580)
+
+The motion vectors are the camera's only, so what moves on its own (the talking rock creature's body, a turning prop,
+a moving platform) gets the vector of a still surface, and the upscaler smears it. `objmv = 2` (`DKB_OBJMV`,
+`0|1|2|3|4|ab`, read at start, `0` by default) gives the rigid meshes and terrain chunks that moved their own vectors,
+for DLSS, FSR 3.1 and FSR 4 alike: all three read the same motion vector image, and only its content changes. The
+replay keeps the world matrix of each rigid and terrain scene draw for one frame (`runtime/vk_objmv.c`: rows 0-2 of the
+draw's 256-byte object block in c4 to c7, from the copy of the uniform blocks taken at the submit call) and pairs each
+draw with the same object's draw in the frame before (the same index buffer, count, base vertex, shaders and target
+size, in draw order). With the setting on, that copy also keeps the regions holding these blocks and the camera block
+in cached host memory, where the store reads them on the CPU. After the camera's pass, the draws whose matrix changed
+are drawn again into the vectors with both frames' matrices and view-projections (`runtime/vk_objmv_pass.c`,
+`runtime/shaders/objmv_vs.vert`), and a fragment counts where its distance from the camera is within 0.2 % of the scene
+depth's (`objmv_fs.frag`), so what is in front of the object, and an alpha-tested hole in it, keep their own vectors. A
+pair whose object moved more than 1 world unit in one frame keeps the camera's vector: in the levels measured that was
+another instance of the mesh drawn in another order, or an object put elsewhere, more often than a fast one. Skinned
+characters keep the camera's vectors. `1` keeps the matrices without drawing anything (the store's cost alone), `3`
+also shows the vector image as colours in place of the picture (the hue is the direction, the brightness the length,
+black no motion), `4` draws every rigid and terrain draw with a partner, moved or not (a consistency test: a still
+object must get the camera's vector), and `ab` is `2` with the pass drawn in the B blocks of `DKB_AB` only, to compare
+its cost within one run. With `0` nothing of it is made, kept or run, and the camera's vectors are as before. `dkb.log`
+has `objmv:` lines every 1800 frames and at exit: the store's draws, pairs and time on the replay thread, and the
+pass's draws a frame and its recording and GPU time; at exit also the pipelines the pass made (one per position format:
+every draw measured had RGB32F positions).
+
 ## FSR 3.1 instead (`upscaler = fsr3`, issue #270)
 
 `upscaler = fsr3` (read each frame, any GPU with push descriptors and the extended storage image formats) replaces the
@@ -106,20 +132,21 @@ upscaler; `dkb.log` gets `fsr3:` lines (the passes ready, the sizes, a summary e
 
 ### The reactive mask (`reactive_mask`, issue #580)
 
-The motion vectors are the camera's only, so a character that moves while the camera is still (a face turning, a
-mouth talking) gets the vector of no motion, FSR keeps its old pose in the history, and the face ghosts or smears.
-`reactive_mask = on` (`DKB_REACTIVE_MASK`, `off|on|view|ab`, read each frame, `off` by default) adds one compute pass at
-the render size before the upscale (`runtime/vk_reactive.c`, `runtime/shaders/reactive_mask.comp`): it compares this
-frame's blurred luma with the last frame's at the place the camera-only vector points to (and at the same pixel, which
-an ordered dither fixed to the screen matches), and marks where neither matches. FSR 3.1 takes the mask as its
-transparency-and-composition mask, which tightens the clamp of the history to the current neighbourhood and ends its
-locks there; the reactive input, which throws the history away, stays unused, as in the scene of #580 it brought
-stair-stepped edges back on the moving faces. `view` shows the mask in red over the picture in grey instead of the
-picture; `ab` turns the mask on in the B blocks of `DKB_AB` only, to compare both at nearly the same moment of one run.
-With `off` nothing of it is made or run. `dkb.log` has a `reactive:` line at the first frame and every 1800 with the
-pass's GPU time (0.02 ms a frame at 1280x720 on a Radeon RX 7900 XTX with RADV). Only FSR 3.1 takes it: the Linux FSR 4
-library tried (fsr4-vk 4.1.1) showed no visible change with either mask forced to 1 and rejects a dispatch with both,
-and DLSS was not tried.
+Without `objmv` the motion vectors are the camera's only, so a character that moves while the camera is still (a face
+turning, a mouth talking) gets the vector of no motion, FSR keeps its old pose in the history, and the face ghosts or
+smears. `reactive_mask = on` (`DKB_REACTIVE_MASK`, `off|on|view|ab`, read each frame, `off` by default) adds one compute
+pass at the render size before the upscale (`runtime/vk_reactive.c`, `runtime/shaders/reactive_mask.comp`): it compares
+this frame's blurred luma with the last frame's at the place the motion vector points to (and at the same pixel, which
+an ordered dither fixed to the screen matches), and marks where neither matches; with `objmv` (above) the rigid meshes
+and terrain that moved have their own vectors there, so the mask is left with what still has the camera's. FSR 3.1 takes
+the mask as its transparency-and-composition mask, which tightens the clamp of the history to the current neighbourhood
+and ends its locks there; the reactive input, which throws the history away, stays unused, as in the scene of #580 it
+brought stair-stepped edges back on the moving faces. `view` shows the mask in red over the picture in grey instead of
+the picture; `ab` turns the mask on in the B blocks of `DKB_AB` only, to compare both at nearly the same moment of one
+run. With `off` nothing of it is made or run. `dkb.log` has a `reactive:` line at the first frame and every 1800 with
+the pass's GPU time (0.02 ms a frame at 1280x720 on a Radeon RX 7900 XTX with RADV). Only FSR 3.1 takes it: the Linux
+FSR 4 library tried (fsr4-vk 4.1.1) showed no visible change with either mask forced to 1 and rejects a dispatch with
+both, and DLSS was not tried.
 
 ## Fetching `nvngx_dlss.dll` and `nvngx_dlssg.dll` with the setup
 

@@ -7,7 +7,9 @@ VS+FS instance_c4 variants, deduplication, GS exclusion, and prewarm stage resol
 
 Part B includes runtime/vk_usnap.c directly with lightweight host-memory stubs (no Vulkan loader
 or GPU) and verifies c4-only cpu_buf placement, per-submission toggling via vk_usnap_cpu_reads,
-aligned and misaligned lookups, overlap/duplicate c4 upgrades, and drop invalidation.
+aligned and misaligned lookups, overlap/duplicate c4 upgrades, and drop invalidation; with DKB_OBJMV's
+store on (cpu_reads 2), that the regions holding a block the store reads (RNG_OBJ) are mirrored too and
+no other, and that cpu_reads 1 still mirrors the c4 regions alone.
 """
 import argparse
 from pathlib import Path
@@ -278,6 +280,9 @@ const nvn_range_list *nvn_handle_ubo_list(uint64_t handle) {
     if (handle && handle == mock_list_key2) return mock_list_h2;
     return NULL;
 }
+// DKB_OBJMV's store (nvn_api.h nvn_ubo_obj_on): collect reads it once into obj_mode, which part 5 resets.
+static int mock_obj;
+int nvn_ubo_obj_on(void) { return mock_obj; }
 
 #include "vk_usnap.c"
 
@@ -472,6 +477,85 @@ int main(void) {
     vk_usnap_end(4);
     if (last_comp_fn) last_comp_fn(last_comp_arg), last_comp_fn = NULL;
     mock_list_key1 = mock_list_key2 = 0;
+    mock_done_fence = 4;
+
+    // 5. DKB_OBJMV's store on (RNG_OBJ, nvn_api.h nvn_ubo_obj_binding): cpu_reads 2 mirrors the regions with a c4
+    //    binding or a block the store reads, and no other; cpu_reads 1 still mirrors the c4 regions alone. The walk
+    //    (collect) and a recording's list flag them alike.
+    mock_obj = 1, obj_mode = 0;
+    uint64_t o_cam   = base + 0x4000;   // VS index 0, 0x980 B: the camera block -> obj
+    uint64_t o_blk   = base + 0x5000;   // VS index 2 (c5), 256 B: an object block -> obj
+    uint64_t o_c4big = base + 0x5800;   // VS index 1, 0x300 B -> neither
+    uint64_t o_c4    = base + 0x6000;   // VS index 1, 256 B -> c4 and obj
+    uint64_t o_fs    = base + 0x6800;   // FS index 1, 128 B -> c4
+    uint64_t o_frag  = base + 0x7000;   // FS index 0, 1024 B -> neither
+    uint64_t o_c3    = base + 0x7800;   // VS index 0, 0x900 B: not the camera block -> neither
+    uint64_t o_big   = base + 0x8800;   // VS index 2, 512 B -> neither
+    uint64_t o_merge = base + 0x9000;   // VS index 0 [0..512) + VS index 3 (c6) [256..512) -> merged, obj
+    uint64_t o_list  = base + 0xa000;   // from a list: one range flagged obj -> obj
+    CmdStream co = {0};
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   0, o_cam,   0x980);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   2, o_blk,   256);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   1, o_c4big, 0x300);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   1, o_c4,    256);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_FRAGMENT, 1, o_fs,    128);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_FRAGMENT, 0, o_frag,  1024);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   0, o_c3,    0x900);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   2, o_big,   512);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   0, o_merge, 512);
+    cmd_bind_ubo(&co, NVN_SHADER_STAGE_VERTEX,   3, o_merge + 256, 256);
+    cmd_end(&co);
+    struct { uint64_t n; nvn_range r[1]; } l5 = {1, {{o_list | RNG_OBJ, o_list + 256}}};
+    mock_list_key1 = 0x1003, mock_list_h1 = (const nvn_range_list *)&l5;
+    uint64_t o_handles[2] = {(uint64_t)(uintptr_t)co.data, mock_list_key1};
+    static const struct { int off; uint64_t size; int c4, obj; } want[] = {
+        {0x4000, 0x980, 0, 1}, {0x5000, 256, 0, 1}, {0x5800, 0x300, 0, 0}, {0x6000, 256, 1, 1}, {0x6800, 128, 1, 0},
+        {0x7000, 1024, 0, 0}, {0x7800, 0x900, 0, 0}, {0x8800, 512, 0, 0}, {0x9000, 512, 0, 1}, {0xa000, 256, 0, 1},
+    };
+    for (int reads = 2; reads >= 1; reads--) {
+        vk_usnap_cpu_reads(reads);
+        vk_usnap_begin(o_handles, 2, 5 + (uint64_t)(2 - reads));
+        CHECK(U.on == 1 && U.nreg == 10 && U.cpu != NULL);
+        uint64_t mirrored = 0, expected = 0;
+        for (int i = 0; i < 10; i++) {
+            const Reg *r = find_reg(base + (uint64_t)want[i].off);
+            int in = reads > 1 ? want[i].c4 || want[i].obj : want[i].c4;
+            CHECK(r != NULL && r->lo == base + (uint64_t)want[i].off && r->hi == r->lo + want[i].size);
+            CHECK(r != NULL && (r->cpu_off != REG_NO_CPU) == in);
+            if (r && r->cpu_off != REG_NO_CPU) mirrored += r->hi - r->lo;
+            if (in) expected += want[i].size;
+        }
+        CHECK(mirrored == expected);
+        // The store's reads: rows 0-2 of the object block and the camera's view-projection from cached memory under
+        // cpu_reads 2, the arena under 1; a block of neither kind from the arena; the bytes are the guest's either way.
+        const uint8_t *p_blk = vk_usnap_bytes(o_blk, 48), *p_cam = vk_usnap_bytes(o_cam + 48, 64);
+        const uint8_t *p_big = vk_usnap_bytes(o_big, 48);
+        int cached_blk = p_blk && p_blk >= U.cpu && p_blk + 48 <= U.cpu + cpu_cap;
+        int cached_cam = p_cam && p_cam >= U.cpu && p_cam + 64 <= U.cpu + cpu_cap;
+        CHECK(cached_blk == (reads > 1) && cached_cam == (reads > 1));
+        CHECK(p_big && p_big >= U.arena->map && p_big + 48 <= U.arena->map + U.arena->size);
+        CHECK(p_blk && !memcmp(p_blk, guest_pool + 0x5000, 48) && p_cam && !memcmp(p_cam, guest_pool + 0x4030, 64));
+        vk_usnap_end(5 + (uint64_t)(2 - reads));
+        if (last_comp_fn) last_comp_fn(last_comp_arg), last_comp_fn = NULL;
+        mock_done_fence = 5 + (uint64_t)(2 - reads);
+    }
+    // The walk flags what the recorder's list would: the stream's bindings collected, sorted and merged.
+    U.fast = 1, U.ncol = 0;
+    memset(seen, 0, sizeof seen);
+    collect((const op_hdr *)(const void *)co.data, 0, 0);
+    sort_col();
+    size_t mo = rng_merge(U.col, (size_t)U.ncol);
+    int walk_ok = mo == 9;
+    for (size_t i = 0; walk_ok && i < mo; i++) {
+        uint64_t a = U.col[i].lo & ~RNG_FLAGS;
+        int k = 0;
+        while (k < 9 && base + (uint64_t)want[k].off != a) k++;
+        walk_ok = k < 9 && (U.col[i].lo & RNG_FLAGS) == ((want[k].c4 ? RNG_C4 : 0) | (want[k].obj ? RNG_OBJ : 0));
+    }
+    CHECK(walk_ok);
+    U.ncol = 0;
+    mock_list_key1 = 0;
+    mock_obj = 0, obj_mode = 0;
 
     vk_usnap_shutdown();
     free(raw);

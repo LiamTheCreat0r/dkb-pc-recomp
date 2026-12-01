@@ -27,6 +27,7 @@
 #include "tex.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_objmv.h"
 #include "vk_spec.h"
 
 #define WEAK __attribute__((weak))
@@ -2540,6 +2541,7 @@ static int par_take(VkExec *ex, const op_hdr *h, const void *a) {
         // the slice later skips (a pipeline still building) may note it, with the same targets and camera.
         if (!PC.dlss_done && ex->depth.image && vk_temporal_wanted())
             PC.dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
+        if (vk_objmv_on) vk_objmv_draw(ex, h->op, a);   // DKB_OBJMV notes the slices' draws here, in draw order
         break;
     default:
         return 0;
@@ -3529,6 +3531,15 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             draws_total++, pass_draws++;
             if (__builtin_expect(!dlss_done && ex->depth.image && vk_temporal_wanted(), 0))
                 dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
+            if (__builtin_expect(vk_objmv_on, 0)) {   // as in par_take
+                // The motion pass reads the draw's position attribute (vk_objmv.c geo_note): the binds held back
+                // above are made now rather than at the slice's end, which leaves ex the same afterwards
+                if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS) {
+                    if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr), last_vattr = NULL;
+                    if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream), last_vstream = NULL;
+                }
+                vk_objmv_draw(ex, op, a);
+            }
             ops[nops++] = h;
             h = (const op_hdr *)((const uint8_t *)h + sz);
             continue;
@@ -3664,7 +3675,7 @@ static void walk(VkExec *ex, const op_hdr *h, int depth) {
 static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence, uint64_t submitted_ticks,
                        VkExecWorkFn work, void *context) {
     VkExec *ex = &X;
-    if (!x_ready) state_reset(ex), vk_dump_init(), x_ready = 1;
+    if (!x_ready) state_reset(ex), vk_dump_init(), vk_objmv_init(), x_ready = 1;
     ex->cb = cb;
     ex->fence = fence;
     ex->submitted_ticks = submitted_ticks;
@@ -3684,7 +3695,9 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     if (memory) {
         wb_tag_walk = 0;
         vk_mem_wb_tag(0);
-        vk_usnap_cpu_reads(n && vk_exec_draw_merge_on());
+        // Cached copies of the c4 blocks for draw merge; for DKB_OBJMV also of the camera and object blocks
+        // its store reads (vk_usnap.c cpu_reads)
+        vk_usnap_cpu_reads(!n ? 0 : vk_objmv_on ? 2 : vk_exec_draw_merge_on());
         vk_mem_mirror_begin();
         vk_usnap_begin(handles, n, fence);
     }
@@ -3695,6 +3708,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
         // Sliced passes and helper runs both record a submission's draws on other threads, from other copies of the
         // draw path's state: with DKB_REPLAY_THREADS set, the helpers of DKB_REPLAY_PAR take no run.
         int par = vk_spec_on() && !vk_mem_shadow_on() && !par_threads();
+        if (vk_objmv_on) vk_objmv_submit(!par, fence);   // helper parts' draws are not seen in order: frame left out
         if (vk_spec_on() && par_mode > 0) {
             static int told;
             if (!told++) rt_log("vk: passes are recorded on several threads (DKB_REPLAY_THREADS): the helper threads of DKB_REPLAY_PAR take no run");

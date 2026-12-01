@@ -284,6 +284,14 @@ static void par_flush(VkExec *ex) {
 
 static void walk(VkExec *ex, const op_hdr *h, int depth);
 
+/* ---- the DKB_OBJMV hooks of par_take and par_collect_walk (vk_objmv.h), off as by default ---- */
+#include "vk_objmv.h"
+int vk_objmv_on, vk_objmv_mode;
+uint32_t vk_objmv_draw(const struct VkExec *ex, uint32_t op, const void *payload) {
+    (void)ex, (void)op, (void)payload;
+    return VK_OBJMV_NONE;
+}
+
 /* ---- extracted vk_exec.c walk/collection functions ---- */
 /* VK_EXEC_WALK_EXTRACT */
 

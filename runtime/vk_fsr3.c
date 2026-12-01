@@ -24,6 +24,7 @@
 #include "nvn_api.h"
 #include "temporal_idle.h"
 #include "vk.h"
+#include "vk_objmv.h"
 
 #include "fsr3_accumulate_spv.h"
 #include "fsr3_luma_instability_spv.h"
@@ -763,6 +764,7 @@ int vk_fsr3_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
         vk_reactive_show(cb, G.output.view, ov, ow, oh);   // the mask over FSR's picture in its place
     else
         vk_fsr3_io_out(cb, G.output.view, ov, ow, oh);   // FSR's picture into the game's output image
+    if (vk_objmv_on) vk_objmv_view(cb, &t, w, h, ov, ow, oh);   // DKB_OBJMV=3: the motion vectors in its place
     vk_defer_view(iv), vk_defer_view(ov);
     vk_temporal_done(&t, w, h, ow);
     vk_fsr3fi_note_picture(cb, out);   // the picture before the game's HUD, for AMD's frame interpolation
