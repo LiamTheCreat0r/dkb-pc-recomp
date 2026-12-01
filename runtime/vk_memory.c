@@ -1768,7 +1768,7 @@ static int nspend, cspend;
 static uint64_t s_syncs_done;                     // shadow_lock: vk_mem_shadow_sync calls so far
 // shadow_lock: sorted union of the writes in spend of parts already submitted (noted before the last sync)
 static SRange *sblocked;
-static int nsblocked, csblocked;
+static int nsblocked;
 // shadow_lock: spend[0, spend_merged) are in sblocked; -1 after a removal, which has sblocked built again
 static int spend_merged;
 static int64_t s_live_n, s_live_bytes;            // shadow_lock
@@ -1880,6 +1880,8 @@ static int shadow_range_cmp(const void *x, const void *y) {
 // writes. spend keeps the order the writes were noted in, so the writes of the part about to be submitted (noted since
 // the last sync) are its tail, and the union covers spend[0, p) before them.
 static void shadow_blocked_update(void) {
+    static SRange *storage[2];   // under shadow_lock; full sorts use storage[0], merges write to the inactive buffer
+    static int capacity[2];
     int p = nspend;
     while (p && spend[p - 1].sync == s_syncs_done) p--;
     if (spend_merged == p) return;
@@ -1888,26 +1890,34 @@ static void shadow_blocked_update(void) {
     // draw's addition was the largest runtime function of the replaying thread in a layer with about 14,000 ranges
     // pending.
     if (spend_merged >= 0 && spend_merged <= p && p - spend_merged < p / 4) {
-        static SRange *add, *out;   // shadow_lock
-        static int cadd, cout;
+        static SRange *add;
+        static int cadd;
         int k = p - spend_merged;
         while (cadd < k) grow((void **)&add, &cadd, sizeof *add);
-        while (cout < nsblocked + k) grow((void **)&out, &cout, sizeof *out);
         memcpy(add, spend + spend_merged, (size_t)k * sizeof *add);
         qsort(add, (size_t)k, sizeof *add, shadow_range_cmp);
+        int dst = sblocked == storage[0] ? 1 : 0;
+        SRange *out = storage[dst];
+        int cap = capacity[dst];
+        // Many input ranges may coalesce. Only a full sort needs room for every pending write.
         int n = 0;
         for (int i = 0, j = 0; i < nsblocked || j < k;) {
             SRange r = j == k || (i < nsblocked && sblocked[i].lo <= add[j].lo) ? sblocked[i++] : add[j++];
             if (n && r.lo <= out[n - 1].hi) {
                 if (r.hi > out[n - 1].hi) out[n - 1].hi = r.hi;
-            } else out[n++] = r;
+            } else {
+                if (n == cap) grow((void **)&out, &cap, sizeof *out);
+                out[n++] = r;
+            }
         }
-        while (csblocked < n) grow((void **)&sblocked, &csblocked, sizeof *sblocked);
-        memcpy(sblocked, out, (size_t)n * sizeof *out);
+        storage[dst] = out;
+        capacity[dst] = cap;
+        sblocked = out;
         nsblocked = n, spend_merged = p;
         return;
     }
-    while (csblocked < p) grow((void **)&sblocked, &csblocked, sizeof *sblocked);
+    while (capacity[0] < p) grow((void **)&storage[0], &capacity[0], sizeof *sblocked);
+    sblocked = storage[0];
     if (p) {
         memcpy(sblocked, spend, (size_t)p * sizeof *spend);
         qsort(sblocked, (size_t)p, sizeof *sblocked, shadow_range_cmp);
