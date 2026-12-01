@@ -209,8 +209,7 @@ from seedds/mkw-neo.
 ### Over USB
 
 SDL 3.4 drives the Switch 2 controllers over USB (`SDL_hidapi_switch2.c`) when it is built with libusb: buttons,
-sticks, gyro and two-motor rumble, which SDL plays as the controller's own rumble at fixed frequencies (the game's HD
-frequencies need Bluetooth: SDL's driver takes no raw rumble data). On Linux distribution SDL3 packages usually have
+sticks, gyro and two-motor rumble at fixed frequencies. On Linux distribution SDL3 packages usually have
 libusb. On Windows the setup release builds its `SDL3.dll` with libusb and puts `libusb-1.0.dll` beside `dkb.exe`
 (`tools/make_release.py` `build_sdl`, #496): without them a Switch 2 controller on USB, such as the GameCube
 controller (057e:2073), is listed as a gamepad but sends nothing unless Steam Input wakes it. libusb reaches the
@@ -219,8 +218,9 @@ controller on Windows 10 played with no other step, #496); if the controller is 
 WinUSB once per controller with Zadig (Options > List All Devices, the controller's **Interface 1**,
 WinUSB, Replace Driver; never Interface 0). A developer build with MSYS2's SDL3 has no libusb (neither has the upstream
 Windows SDL3 release); it needs an SDL3 built with `-DSDL_HIDAPI_LIBUSB=ON -DSDL_HIDAPI_LIBUSB_SHARED=ON` and
-`libusb-1.0.dll` beside `dkb.exe`, such as the release's `bin/`. These controllers never take the Switch 1 HD packet
-(`rumble_hd`), so they stay on the two-motor path even with `rumble_hd = auto`.
+`libusb-1.0.dll` beside `dkb.exe`, such as the release's `bin/`. The Switch 1 HD packet setting (`rumble_hd`) does
+not apply to these controllers. On Windows, RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
+if the SDL driver accepts its experimental HD Rumble 2 report. Otherwise the game uses two-motor rumble.
 
 ### Through a bridge program
 

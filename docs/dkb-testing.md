@@ -483,13 +483,19 @@ failed download is a warning and the game runs without it. For a portable copy, 
 and put it next to `dkb.exe`. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
 the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` or `input: RenHDrum off (...)`.
 
-- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls): use the library when its version is 0.7.0 or newer
-  within ABI major 0. An incompatible DLL falls back to normal rumble. The default is `renhdrum = off` because some
+- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls) enables the 0.7.x bridge. Use the pinned 0.7.0 DLL.
+  Later 0.x versions can pass the version check, but their compatibility is unverified. A missing DLL or one that
+  fails the version check falls back to normal rumble. The default is `renhdrum = off` because some
   third-party pads drop their connection on receiving HD packets. Restart the game to apply a change.
 - With the library loaded, the game's raw vibration values of player 1 go to RenHDrum for the pads it claims, and those
   pads get no vibration from the paths in docs/controls.md. Other pads (player 2, a Switch 2 controller over Bluetooth,
   an unsupported pad) are unchanged. `rumble = 0` or `rumble_strength = 0` silences RenHDrum too; its own settings are in
   `renhdrum.ini` next to the exe.
+- For a physical USB Switch 2 Pro Controller, look for `renhdrum: Switch 2 Pro Controller (USB, experimental)`.
+  The bridge claims the pad after SDL accepts a silent HD Rumble 2 report. DKB skips two-motor rumble while the
+  bridge owns the pad. DKB's virtual Bluetooth Switch 2 pads keep their native rumble path.
+- On a DualSense or DualSense Edge, the bridge's trigger director uses the game's rumble strength to drive
+  the L2/R2 adaptive triggers.
 - RenHDrum sends HD packets to any 057E:2009 pad regardless of `rumble_hd`; a third-party Switch Pro pad that drops with
   `rumble_hd = auto` will do the same here, so set `renhdrum = off`.
 - The bridge is `runtime/third_party/renhdrum/` (MIT OR Apache-2.0, see THIRD_PARTY_NOTICES.md). It is Windows only;
