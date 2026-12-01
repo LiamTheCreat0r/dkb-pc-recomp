@@ -798,6 +798,6 @@ NVN_API(nvnQueuePresentTexture) {
     gfx_backend()->present(t, o->crop, slot);
     o->ticket[idx] = o->presents;
     o->avail[idx] = slot + period;
-    frame_step_present(slot, o->interval);   // frame_rate.c: the real-time step follows the display times
+    frame_step_present(slot, o->pace, o->interval);
     rt_frame_presented(t, o->presents);
 }

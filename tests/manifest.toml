@@ -1071,6 +1071,13 @@ cmd = ["{python}", "tests/stick_spin_test.py", "--cc", "{cc}"]
 paths = ["runtime/frame_rate.c", "recomp/patches-dkb458752.txt"]
 
 [[test]]
+name = "dkb-step-ceiling"
+tier = 1
+area = "runtime"
+cmd = ["{python}", "tests/dkb_step_ceiling_test.py", "--cc", "{cc}"]
+paths = ["runtime/frame_rate.c", "runtime/nvn_api_obj.c"]
+
+[[test]]
 name = "window-filter"
 tier = 1
 area = "gfx"
