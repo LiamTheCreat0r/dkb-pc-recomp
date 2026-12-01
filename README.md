@@ -34,9 +34,10 @@ stalls and an opt-in low-spec profile. The [latest release](https://github.com/L
 `.nx` or folders) and updates in place with one click. It also has the setup zip, a Linux AppImage, and a
 macOS preview: [docs/installer.md](docs/installer.md).
 
-On `bananza` for the next release: fewer frame drops while smashing (#582, #588), FSR 3.1 reactive mask
-(`reactive_mask = on`, #594), separate base, update and DLC `.nup` files in setup (#583), steadier pacing on 4-thread
-CPUs and about 0.5 GB less system memory on discrete GPUs.
+On `bananza` for the next release: fewer frame drops while smashing (#582, #588), a field-of-view setting (`fov`, F1
+menu), less ghosting with temporal upscalers through the FSR 3.1 reactive mask and per-object motion vectors (both
+opt-in: `reactive_mask = on`, `objmv = 2`; #594, #598, #599), separate base, update and DLC `.nup` files in setup
+(#583), steadier pacing on 4-thread CPUs and about 0.5 GB less system memory on discrete GPUs.
 
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).

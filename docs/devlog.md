@@ -3,6 +3,14 @@
 Milestones of DKB Recomp, newest first. The plan they follow is [bananza-plan.md](bananza-plan.md); open work is in
 the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
 
+## 1 December 2026
+
+- **Field of view in Bananza** (cee41a14, D600): `fov` (70 to 140 %, live, F1 menu) now works through the Vert+
+  sites: `dkb_wide.c` `vert_plus` multiplies tan(fovy / 2) by the factor. 1.0.0 and 3.2.0.
+- **Ghosting with temporal upscalers**: #599 (reactive mask follow-ups) and #598 (per-object motion vectors for rigid
+  meshes and terrain, `objmv = 2`, off by default) by roverdrubber. On the Hilltop Layer with FSR 3.1 the motion pass
+  takes 0.5 ms a frame on the replay thread and 0.008 ms of GPU; frame rate unchanged.
+
 ## 30 November 2026
 
 - **Merged on `bananza`**: mirror pre-snapshot batching (#588 by wbkepler, the 0.5.3 drops while smashing, #582), a
