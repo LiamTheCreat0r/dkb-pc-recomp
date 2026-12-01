@@ -702,9 +702,10 @@ void vk_temporal_done(const VkTemporalIn *t, uint32_t w, uint32_t h, uint32_t ow
 // vk_reactive_record: the mask of this frame's colour (a sampled view of w x h in GENERAL, of format color_format) and
 // inputs t (after vk_temporal_inputs, with t->temporal set), recorded into cb; fence is the value its submission
 // signals. The mask's view (R8 UNORM, w x h, GENERAL, 0 to 1), or NULL when the setting is off or the pass could not be
-// made (nothing recorded then). vk_reactive_show (view): the picture (a sampled view of ow x oh) in grey with the last
-// recorded mask over it in red into out (a storage view). vk_reactive_idle_release: the images go (no temporal upscaler
-// chosen); vk_reactive_release: everything, device idle.
+// made (nothing recorded then; with the setting itself off, the images go). Called at every FSR 3.1 evaluation, with
+// the mask off too. vk_reactive_show (view): the picture (a sampled view of ow x oh) in grey with the last recorded
+// mask over it in red into out (a storage view). vk_reactive_idle_release: the images go (FSR 3.1 let its own go, or no
+// temporal upscaler is chosen); vk_reactive_release: everything, device idle.
 int vk_reactive_mode(void);
 VkImageView vk_reactive_record(VkCommandBuffer cb, uint64_t fence, VkImageView color, VkFormat color_format,
                                const VkTemporalIn *t, uint32_t w, uint32_t h);

@@ -640,10 +640,11 @@ static void evaluate(VkCommandBuffer cb, VkImageView color, const VkTemporalIn *
     run(cb, P_SHADING_CHANGE, (Res[]){V(G.spd_mips), V(G.shading_change), cb_fsr}, groups(rw / 2, 8), groups(rh / 2, 8));
     // The transparency-and-composition input joins FSR's own motion divergence (the larger of the two), which tightens
     // the clamp of the history to this frame's neighbourhood and ends the history's locks there, and FSR's luminance
-    // instability term is dropped (ffx_fsr3upscaler_prepare_reactivity.h PrepareReactivity,
-    // ffx_fsr3upscaler_accumulate.h RectifyHistory and UpdateLockStatus, ffx_fsr3upscaler_luma_instability.h). The
-    // reactive input stays at zero: it joins FSR's shading change, which takes the accumulated history away, and in
-    // the scene of #580 the reactive mask there brought back stair-stepped edges on the moving faces.
+    // instability term is dropped (AMD FidelityFX SDK, sdk/include/FidelityFX/gpu/fsr3upscaler/:
+    // ffx_fsr3upscaler_prepare_reactivity.h PrepareReactivity, ffx_fsr3upscaler_accumulate.h RectifyHistory and
+    // UpdateLockStatus, ffx_fsr3upscaler_luma_instability.h LumaInstability). The reactive input stays at zero: it
+    // joins FSR's shading change, which takes the accumulated history away, and in the scene of #580 the reactive mask
+    // there brought back stair-stepped edges on the moving faces.
     const Res mask_tc = tc ? (Res){.view = tc} : V(G.default_reactive);
     run(cb, P_PREPARE_REACTIVITY,
         (Res[]){V(G.previous_nearest_depth), V(G.dilated_motion_vectors), V(G.dilated_depth), V(G.default_reactive),
@@ -793,6 +794,7 @@ void vk_fsr3_idle_release(void) {
     G.rw = G.rh = G.uw = G.uh = 0;
     rt_log("fsr3: not used for %u frames: its images let go; the next upscale with it makes them again",
            TEMPORAL_IDLE_FRAMES);
+    vk_reactive_idle_release();   // the reactive mask's images, which only FSR 3.1 takes, go with them
 }
 
 void vk_fsr3_release(void) {   // device idle
