@@ -706,12 +706,13 @@ void vk_temporal_done(const VkTemporalIn *t, uint32_t w, uint32_t h, uint32_t ow
 // made (nothing recorded then; with the setting itself off, the images go). Called at every FSR 3.1 evaluation, with
 // the mask off too. vk_reactive_show (view): the picture (a sampled view of ow x oh) in grey with the last recorded
 // mask over it in red into out (a storage view). vk_reactive_idle_release: the images go (FSR 3.1 let its own go, or no
-// temporal upscaler is chosen); vk_reactive_release: everything, device idle.
+// temporal upscaler is chosen), the log line naming why with what ("FSR 3.1 not used" or "no upscaler chosen") and the
+// frame count; vk_reactive_release: everything, device idle.
 int vk_reactive_mode(void);
 VkImageView vk_reactive_record(VkCommandBuffer cb, uint64_t fence, VkImageView color, VkFormat color_format,
                                const VkTemporalIn *t, uint32_t w, uint32_t h);
 void vk_reactive_show(VkCommandBuffer cb, VkImageView picture, VkImageView out, uint32_t ow, uint32_t oh);
-void vk_reactive_idle_release(void);
+void vk_reactive_idle_release(const char *what);
 void vk_reactive_release(void);
 // AMD FSR 3.1 frame interpolation (vk_fsr3fi.c, frame_gen_by = fsr3), over the inputs above. vk_fsr3fi_wanted: the
 // setting asks for it and the device can run it. vk_fsr3fi_note: vk_temporal_done's hand-over of this frame's inputs
