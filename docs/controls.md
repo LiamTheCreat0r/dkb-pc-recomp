@@ -230,7 +230,7 @@ Bridges that output a ViGEm DualShock 4 (ProCon2Windows, connectyourpro as teste
 
 ## Detailed haptics (RenHDrum, Windows)
 
-On Windows the setup downloads [RenHDrum](https://github.com/trzz1214/RenHDrum)'s `renhdrum.dll` (v0.5.0, pinned by
+On Windows the setup downloads [RenHDrum](https://github.com/trzz1214/RenHDrum)'s `renhdrum.dll` (v0.7.0, pinned by
 SHA-256, MIT OR Apache-2.0, with its license files) next to `dkb.exe`. With it the game's HD vibration plays on a
 DualSense (USB or Bluetooth), a Switch Pro Controller and an Xbox pad instead of the two-motor rumble. It is off by
 default, since it also drives third-party Switch Pro pads, some of which drop with HD packets: `renhdrum = auto`

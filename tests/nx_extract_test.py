@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import extract_nup as nup  # noqa: E402
 import extract_nx as nx  # noqa: E402
-from nup_extract_check import zstd_compress  # noqa: E402
+from nup_extract_check import build as build_nup, zstd_compress  # noqa: E402
 
 APP = 0x0100AAAA00BBB000
 S = hashlib.sha256
@@ -114,7 +114,8 @@ def build(snapshots, use_zstd):
 
 
 NONE = b'\0' * 16
-BASE = (0, 1, 0, NONE, {'exefs': {'main': b'm1', 'sdk': b'x'}, 'romfs': {'a.bin': b'A' * 3000, 'd': {'k': b'old'}}})
+BASE = (0, 1, 0, NONE, {'exefs': {'main': b'm1', 'sdk': b'x'},
+                        'romfs': {'a.bin': b'A' * 3000, 'd': {'k': b'old'}, 'removed.bin': b'base only'}})
 UPDATE = (1, 2, 0, NONE, {'exefs': {'main': b'm2'}, 'romfs': {'a.bin': b'B' * 40000, 'd': {'k': b'new'}}})
 ADDON = (2, 1, 2, struct.pack('<Q', APP + 0x1000) + b'\0' * 8, {'romfs': {'x': b'dlc'}})
 
@@ -149,6 +150,35 @@ class NxTest(unittest.TestCase):
         self.assertEqual(image[:40000], b'B' * 40000)
         self.assertEqual(image[index['files'][1]['offset']:][:3], b'new')
         self.assertEqual((tmp / 'aoc' / 'aoc-0' / 'romfs.bin').read_bytes(), b'dlc')
+
+    def test_complete_update_without_one_of_the_trees(self):
+        c, _ = self.open([BASE, (*UPDATE[:4], {'romfs': {'new.bin': b'new'}})])
+        with self.assertRaisesRegex(nup.NupError, 'ExeFS'):
+            nup.install_plan(c, 'latest')
+        self.assertEqual(nup.install_plan(c, 'base')['exefs'].index, 0)
+        c, _ = self.open([BASE, (*UPDATE[:4], {'exefs': {'main': b'm2'}})])
+        self.assertEqual(nup.install_plan(c, 'latest')['romfs'], [])
+
+    def test_update_format_selects_the_romfs_in_mixed_archives(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            base_nup, update_nup = tmp / 'base.nup', tmp / 'update.nup'
+            base_nx, update_nx = tmp / 'base.nx', tmp / 'update.nx'
+            base_nup.write_bytes(build_nup([(0, APP, 1, BASE[-1])]))
+            base_nx.write_bytes(build([BASE], False))
+            update_nup.write_bytes(build_nup([(1, APP + 0x800, 2, UPDATE[-1])]))
+            update_nx.write_bytes(build([UPDATE], False))
+            standalone = tmp / 'standalone.nx'
+            standalone.write_bytes(build([(3, *UPDATE[1:])], False))
+            for paths, keeps_base in (([base_nup, update_nx], False), ([base_nup, standalone], False),
+                                      ([base_nx, update_nup], True)):
+                with self.subTest(paths=paths), contextlib.closing(nup.open_containers(paths)) as archive:
+                    latest = nup.install_plan(archive, 'latest')
+                    files = nup.merged_entries(archive, latest['romfs'], 'romfs')
+                    self.assertEqual(('removed.bin',) in dict(files), keeps_base)
+                    self.assertIs(latest['exefs'], archive.packages[1])
+                    base = nup.install_plan(archive, 'base')
+                    self.assertEqual(base['romfs'], [archive.packages[0]])
 
     def test_corrupt(self):
         tmp = tempfile.TemporaryDirectory()

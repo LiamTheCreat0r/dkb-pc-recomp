@@ -17,7 +17,7 @@ SHA-256 is in the superblock. `tools/extract_nup.py` reads it (an independent re
 
 - What is installed follows Eglantine's loader (`core/loader/nup.cpp`, `AppLoader_NUP`): with `--nup-package latest`,
   the default, the ExeFS of the newest update package (the base's when the update has none) and the base RomFS with
-  the update's RomFS laid over it, a file of the update replacing the one at the same path and folders merging
+  the update's RomFS laid over it (NUP; an NX update replaces both trees, see below), a file of the update replacing the one at the same path and folders merging
   (`NupContainer::MergeShadowDirs`). A standalone update package without a base gives its own trees.
   `--nup-package base` installs 1.0.0 from a container that also holds an update; its add-on content is still
   installed (`extract_nup.py --aoc` writes every add-on package whatever `--select` is).
@@ -27,9 +27,10 @@ SHA-256 is in the superblock. `tools/extract_nup.py` reads it (an independent re
   choice above is made over all of them: the base from the file that holds one, the newest update from any, add-on
   content from all. It refuses two bases, a package given twice, and an update or add-on content whose title id does
   not belong to the base's program (`dkb.nup_invalid`). The record of the install keeps the first file as `nup` and
-  the others as `nup_extra`; the data step's key also names every file and its size, so adding or swapping a file
-  runs it again. RecompLauncher's Easy Setup passes the base archive with `--source` and each separately selected
-  update or DLC archive with `--nup`. An extracted ExeFS/RomFS folder must already contain the desired update.
+  the others as `nup_extra`; the data step's key includes a digest of each selected add-on's packed file list (path,
+  size, SHA-256), so changed add-on content runs it again, while renaming or moving a file does not. RecompLauncher's
+  Easy Setup passes the base archive with `--source` and each separately selected update or DLC archive with
+  `--nup`. An extracted ExeFS/RomFS folder must already contain the desired update.
 - Preflight reads only the table of contents: the target by the recorded SHA-256 of `main`, every pinned ExeFS hash
   against its record, and the RomFS file list (path, size, SHA-256) in the form a loose folder gives, so the identity
   of the data step is the same as for the same files in a folder. An update that is neither target stops with
@@ -50,8 +51,8 @@ read from the `exefs/` and `romfs/` folders of the snapshot's tree. The file is 
 choices, checks, output folders and `--nup-package` behave as in the `.nup` section above. Blocks are RAW or zstd (the
 same `dkb.nup_zstd` rule); there is no encryption. The header CRC-32C and the catalog, manifest and block-index SHA-256
 are checked at open and each file's SHA-256 when it is read; the per-16-KiB block CRCs are not. Source resources of
-NX 0.3 are ignored. An update snapshot is a complete tree, so laying it over the base also keeps files the update
-deleted, as for a `.nup`.
+NX 0.3 are ignored. An NX update supplies the complete ExeFS and RomFS for its version. Files deleted from that version
+stay absent. The format of the selected update determines this behavior when the base and update are separate files.
 
 Run from this checkout with Python 3.12 or later, with the generator's dependencies (`tools/requirements.txt`). The
 window also needs tkinter. The source checkout must contain the full runtime; the older TotK prebuilt runtime

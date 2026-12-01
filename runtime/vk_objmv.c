@@ -361,6 +361,7 @@ typedef struct {
     uint32_t pfirst;                 // the previous frame's first draw of the key, where nearest starts
     uint8_t pone;                    // the previous frame had one draw of the key (nearest's one-draw limit)
     uint8_t back;                    // its first draw is paired by the one-draw limit: taken back if a second one comes
+    uint16_t free_prev;              // unclaimed previous draws of keys within the nearest-search bound
 } KeyEnt;
 _Static_assert(sizeof(KeyEnt) == 64, "a key entry is one cache line");
 
@@ -388,7 +389,7 @@ typedef struct {
 
 typedef struct {
     uint64_t frame;                  // gfx_counters.frames + 1 while its draws were replayed; 0: none
-    uint32_t nrec;
+    uint32_t nrec, pass_draws;       // draws already visible to the motion pass keep their partners
     Rec *rc[REC_CHUNKS];
     uint8_t *bc[BYTE_CHUNKS];
     uint32_t nbc, boff;              // byte chunks used, bytes used of the last one
@@ -724,7 +725,7 @@ static Frame *frame_for(uint64_t f) {
     fi ^= 1;
     c = &fr[fi];
     c->frame = f, c->nrec = 0, c->nbc = 0, c->boff = 0, c->kept = 0, c->kn = 0, c->rp = 0, c->bad = 0;
-    c->shared = 0, c->nsk = 0;
+    c->shared = 0, c->nsk = 0, c->pass_draws = 0;
     pal_next();   // the palettes kept so far are in the frame that ends
     if (c->scap) memset(c->slots, 0, (size_t)c->scap * sizeof *c->slots);
     c->timed = timing = (mix(0, f) & (TIMED_FRAMES - 1)) == 0;
@@ -1017,8 +1018,8 @@ static int skin_note(const VkExec *ex, const ProgEnt *pe, Frame *f, Rec *r) {
     return SK_TAKEN;
 }
 
-static float dist3(const float a[3], const float b[3]) {
-    return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+static float dist2(const float a[3], const float b[3]) {
+    return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
 }
 
 // A palette whose partner by rank is out of reach (status VK_OBJMV_JUMPED): the draw of its key in the last frame p
@@ -1026,12 +1027,16 @@ static float dist3(const float a[3], const float b[3]) {
 // (REC_TAKEN), becomes its partner. That pairs a character that moved fast, and an instance of a mesh whose rank
 // changed with the right draw. With the one-draw limit (one draw of the key in the last frame, this the first in this
 // one) the key is marked (KeyEnt.back), so that a second draw of the key in the frame takes the pair back (take_back).
+// A draw past the previous ranks gets a partner only when exactly one free palette lies within JUMP.
 // Returns 1 when the marks changed the result: the nearest draw, marked or not, is another one.
 static int nearest(const Frame *p, KeyEnt *ke, Rec *r, uint32_t rank) {
     const int one = ke->pone && rank == 0;
+    const int extra = r->status == VK_OBJMV_NEW;
     float lim = JUMP_MAX;
     const uint32_t nb = r->size / BONE;
-    if (!one && nb) {
+    if (extra) {
+        lim = JUMP;   // there is no partner by rank to corroborate a fast move
+    } else if (!one && nb) {
         double s = 0;
         for (uint32_t b = 0; b < nb; b++)
             for (int k = 0; k < 3; k++) {
@@ -1047,7 +1052,12 @@ static int nearest(const Frame *p, KeyEnt *ke, Rec *r, uint32_t rank) {
     for (uint32_t j = ke->pfirst; j != VK_OBJMV_NONE && n < NEAREST_MAX; j = rec_at(p, j)->next, n++) {
         const Rec *q = rec_at(p, j);
         if (!q->m || q->kind != r->kind || q->size != r->size || q->slot != r->slot) continue;
-        const float d = dist3(r->pos, q->pos);
+        const float d2 = dist2(r->pos, q->pos);
+        if (extra) {
+            if (!(d2 <= JUMP * JUMP)) continue;
+            if (best != VK_OBJMV_NONE && !(q->flags & REC_TAKEN)) return 0;
+        }
+        const float d = sqrtf(d2);
         if (d <= ad) ad = d, any = j;
         if (!(q->flags & REC_TAKEN) && d <= bd) bd = d, best = j;
     }
@@ -1058,27 +1068,31 @@ static int nearest(const Frame *p, KeyEnt *ke, Rec *r, uint32_t rank) {
     return best != any;
 }
 
-// The pairing of skinned draw r of frame f, whose partner by rank q in the previous frame p held a palette of the same
-// size (note gave its status by the position check). No draw of p is the partner of two draws of f: nearest looks past
-// any draw that another draw of f has as its partner, so a draw that moved fast or changed places could otherwise take
-// the partner of a draw that comes after it, or one that came before it could have taken its own. So a partner by rank
-// that a draw before r took through nearest is out of reach for r, which then takes the nearest one that is free; and
-// a partner r takes is marked for the draws after it. Counted in Frame.shared where that changed r's pairing.
-static void skin_pair(Frame *f, const Frame *p, KeyEnt *ke, Rec *r, const Rec *q, uint32_t rank) {
+// The pairing of skinned draw r of frame f. Where it has a partner by rank in p, note checked its palette and position.
+// A partner by rank that an earlier draw took is out of reach. Each successful match reserves the previous draw for
+// the rest of this frame. Frame.shared counts the draws whose result changed because another draw had claimed a partner.
+static void skin_pair(Frame *f, const Frame *p, KeyEnt *ke, Rec *r, uint32_t rank) {
     int changed = 0;
-    if (r->status == VK_OBJMV_PAIRED && q->flags & REC_TAKEN) r->status = VK_OBJMV_JUMPED, changed = 1;
-    if (r->status == VK_OBJMV_JUMPED) changed |= nearest(p, ke, r, rank);
-    if (r->status == VK_OBJMV_PAIRED) rec_at(p, r->partner)->flags |= REC_TAKEN;
+    if (r->status == VK_OBJMV_PAIRED && rec_at(p, r->partner)->flags & REC_TAKEN)
+        r->status = VK_OBJMV_JUMPED, changed = 1;
+    if (r->status == VK_OBJMV_JUMPED || r->status == VK_OBJMV_NEW) changed |= nearest(p, ke, r, rank);
+    if (r->status == VK_OBJMV_PAIRED) {
+        rec_at(p, r->partner)->flags |= REC_TAKEN;
+        if (ke->free_prev) ke->free_prev--;
+    }
     f->shared += (uint32_t)changed;
 }
 
-// A second draw of key ke in frame f: the first one's pair by the one-draw limit no longer holds (nearest), and it is
-// rejected after all, in its target's counts too.
-static void take_back(Frame *f, KeyEnt *ke) {
+// A second draw of key ke in frame f: the first one's pair by the one-draw limit no longer holds (nearest). Reject
+// it in its target's counts too, and release the previous draw so another draw can match it.
+static void take_back(Frame *f, const Frame *p, KeyEnt *ke) {
+    ke->back = 0;
+    if (ke->first < f->pass_draws) return;   // the pass may already have recorded this pair into its command buffer
     Rec *r0 = rec_at(f, ke->first);
     r0->status = VK_OBJMV_JUMPED;
+    rec_at(p, r0->partner)->flags &= (uint8_t)~REC_TAKEN;
+    ke->free_prev++;   // the one-draw limit only applied with a sole previous candidate
     if (r0->tgi != TGI_NONE) f->tc[r0->tgi].st[VK_OBJMV_PAIRED]--, f->tc[r0->tgi].st[VK_OBJMV_JUMPED]++;
-    ke->back = 0;
 }
 
 static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o, uint64_t c4a, uint64_t c4s) {
@@ -1136,7 +1150,7 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
     KeyEnt *ke = key_find(f, hk, &k, &empty);
     if (ke) {
         rec_at(f, ke->last)->next = id;
-        if (ke->back) take_back(f, ke);   // the key has two draws now: the one-draw limit (nearest) no longer holds
+        if (ke->back) take_back(f, p, ke);   // the key has two draws now: the one-draw limit (nearest) no longer holds
     } else {
         if (!(ke = key_add(f, hk, &k, empty))) {
             win.overflow++;
@@ -1145,6 +1159,7 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
         const KeyEnt *pk = prev_ok ? key_prev(f, p, hk, &k) : NULL;
         ke->first = id, ke->n = 0, ke->cursor = ke->pfirst = pk ? pk->first : VK_OBJMV_NONE;
         ke->pone = pk && pk->n == 1, ke->back = 0;
+        ke->free_prev = pk && pk->n <= NEAREST_MAX ? (uint16_t)pk->n : 0;
     }
     ke->last = id;
     const uint32_t rank = ke->n++;
@@ -1193,6 +1208,9 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
         r->status = VK_OBJMV_NO_PREV;
     } else if (ke->cursor == VK_OBJMV_NONE) {
         r->status = VK_OBJMV_NEW;
+        // A newly visible copy earlier in the draw order can leave a previous draw unclaimed for this one.
+        if (kind == VK_OBJMV_SKINNED && r->m && ke->free_prev && rank < NEAREST_MAX)
+            skin_pair(f, p, ke, r, rank);
     } else {
         const Rec *q = rec_at(p, ke->cursor);
         r->partner = ke->cursor;
@@ -1202,10 +1220,8 @@ static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o
         } else if (!q->m || q->kind != r->kind || q->size != r->size || q->slot != r->slot) {
             r->status = VK_OBJMV_MISMATCH;
         } else {
-            float d2 = 0;
-            for (int i = 0; i < 3; i++) d2 += (r->pos[i] - q->pos[i]) * (r->pos[i] - q->pos[i]);
-            r->status = d2 <= JUMP * JUMP ? VK_OBJMV_PAIRED : VK_OBJMV_JUMPED;   // a NaN is rejected too
-            if (kind == VK_OBJMV_SKINNED) skin_pair(f, p, ke, r, q, rank);
+            r->status = dist2(r->pos, q->pos) <= JUMP * JUMP ? VK_OBJMV_PAIRED : VK_OBJMV_JUMPED;
+            if (kind == VK_OBJMV_SKINNED) skin_pair(f, p, ke, r, rank);
         }
     }
     if (!r->m && r->status != VK_OBJMV_NO_PREV) r->status = VK_OBJMV_NO_DATA;
@@ -1276,8 +1292,10 @@ int vk_objmv_submit(int ordered, uint64_t fence) {
 uint64_t vk_objmv_fence(void) { return sub_fence; }
 
 uint32_t vk_objmv_frame_draws(uint64_t frame) {
-    const Frame *f = &fr[fi];
-    return vk_objmv_on && f->frame == frame && !f->bad ? f->nrec : 0;
+    Frame *f = &fr[fi];
+    if (!vk_objmv_on || f->frame != frame || f->bad) return 0;
+    f->pass_draws = f->nrec;
+    return f->nrec;
 }
 
 const VkObjmvGeo *vk_objmv_geo(uint32_t id) {

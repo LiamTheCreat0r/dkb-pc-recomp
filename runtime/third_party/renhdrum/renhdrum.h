@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright (c) 2026 Three-Dola; RenHDrum v0.5.0 (e778da6), see LICENSE-MIT, LICENSE-APACHE and NOTICE in this folder
+// Copyright (c) 2026 Three-Dola; RenHDrum v0.7.0 (6ca1568), see LICENSE-MIT, LICENSE-APACHE and NOTICE in this folder
 #ifndef RENHDRUM_H
 #define RENHDRUM_H
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define RENHDRUM_VERSION 0x000500
+#define RENHDRUM_VERSION 0x000700
 
 #define RENHDRUM_OK 0
 #define RENHDRUM_ERR_NULL_PTR -1
@@ -20,7 +21,7 @@ extern "C" {
 typedef struct RenHdcSettings {
     bool enabled;
     int32_t usb_interval_ms;
-    int32_t bluetooth_level; /* 1-4, 4 = Compatible (default) */
+    int32_t bluetooth_level; /* 1-4 (1 = NULL config default; Standard preset / options sets 4) */
     bool usb_auto_slow;
     bool sync_to_input;
     bool click_pulse;
@@ -98,6 +99,12 @@ int32_t renhdrum_preset_apply(int32_t kind, RenHdcConfig *config);
 int32_t renhdrum_preset_detect(const RenHdcConfig *config, int32_t *out_kind);
 
 /* Settings table + value store (see docs/integration/c-abi-reference.md "Settings table"). */
+/* Only meaningful when the host has a game-state layer (it knows what the player is doing).
+   Hosts without one hide the row. */
+#define RENHDRUM_OPT_NEEDS_GAME_LAYER 1u
+/* Only meaningful when the host can feed per-sound game audio to the controller speaker.
+   Hosts without that hook hide the row. */
+#define RENHDRUM_OPT_NEEDS_GAME_AUDIO 2u
 typedef struct RenHdcOption {
     const char *key;      /* never changes after release */
     const char *label;    /* EN */
@@ -109,6 +116,7 @@ typedef struct RenHdcOption {
     int32_t tier;         /* 0 Basic, 1 Advanced */
     int32_t link;         /* 0 any, 1 USB only, 2 Bluetooth only */
     int32_t requires_row; /* (not "requires": C++20 keyword) row index that must be non-zero for this row to matter, -1 = none */
+    uint32_t flags;       /* RENHDRUM_OPT_* bits */
 } RenHdcOption;
 const RenHdcOption *renhdrum_options(int32_t *out_count, int32_t *out_stride);
 
@@ -126,7 +134,8 @@ float renhdrum_store_shape_amplitude(const RenHdcStore *s, float amplitude);
 /* Xbox "Direct" mode (store key xbox_mode = 1). Returns a mask: bit 0 = send grips out_motors4[0..2]
    (SDL_RumbleJoystick, 2000 ms), bit 1 = send triggers out_motors4[2..4] (SDL_RumbleJoystickTriggers,
    2000 ms), 0 = nothing to send, <0 = error. Pass raw game amplitudes; gain / low_boost / xbox_* come
-   from the store. `triggers`: the pad has trigger motors the host drives. */
+   from the store. `triggers`: the pad has trigger motors the host drives.
+   One handle per pad; push and tick may run on different threads. */
 typedef struct RenHdcXboxDirect RenHdcXboxDirect;
 RenHdcXboxDirect *renhdrum_xbox_direct_create(void);
 void renhdrum_xbox_direct_destroy(RenHdcXboxDirect *d);
@@ -338,6 +347,84 @@ int32_t renhdrum_dualsense_dsp_build_bt36_report(
     uint8_t seq,
     uint8_t *out_report398
 );
+/* Controller speaker game audio (USB channel 1 and Bluetooth 0x36 Opus).
+   Host feeds per-sound PCM tagged with a class; core resamples to 48 kHz, high-passes (~250 Hz),
+   ducks by priority, anti-spams rapid pickups/UI, mixes with tap audio, and soft-limits.
+   Thread safety and locking:
+   - renhdrum_game_audio_push: call from the game or audio-decode thread. Takes a short internal
+     mutex on `dsp`; zero heap allocations after the first push.
+   - renhdrum_dualsense_dsp_fill_f32 / build_bt36_report: call from the host audio or BT thread.
+     Takes the same short internal mutex on `dsp`.
+   - renhdrum_game_audio_headphones: lock-free (atomic bool); safe from any thread (e.g. HID thread).
+   - renhdrum_game_audio_route: reads atomic flags on `dsp` (lock-free when `store != NULL`; short
+     mutex on `dsp` when `store == NULL`). `store` itself is host-owned and not thread-safe.
+     Call before mixing a sound into the host's main audio output.
+   - renhdrum_game_audio_sync_store: call from the UI or game thread when settings change; takes
+     a short mutex on `dsp` (read-only on `store`). */
+#define RENHDRUM_SND_NONE       0
+#define RENHDRUM_SND_DEVICE     1  /* handheld device / radio / companion */
+#define RENHDRUM_SND_WEAPON     2  /* bow draw, reload, dry fire, weapon mechanics */
+#define RENHDRUM_SND_HIT        3  /* block, parry, collision, hit confirmation */
+#define RENHDRUM_SND_PICKUP     4  /* item / coin / bolt pickup */
+#define RENHDRUM_SND_UI         5  /* short menu / HUD chime */
+#define RENHDRUM_SND_ALERT      6  /* low health, nearly broken weapon, attack warning */
+#define RENHDRUM_SND_ENV        7  /* environment, rain, water */
+#define RENHDRUM_SND_INSTRUMENT 8  /* handheld musical instrument */
+#define RENHDRUM_SND_RACE       9  /* countdown, lap chime */
+#define RENHDRUM_SND_DRIFT     10  /* drift sparks, rail grind, wall ride */
+
+#define RENHDRUM_SND_OFF  0
+#define RENHDRUM_SND_PAD  1  /* Controller only (auto-falls back to main if unavailable) */
+#define RENHDRUM_SND_BOTH 2  /* Both main and controller */
+
+#define RENHDRUM_ROUTE_MAIN 1  /* bit 0: mix into host main speaker */
+#define RENHDRUM_ROUTE_PAD  2  /* bit 1: push to controller speaker */
+
+int32_t renhdrum_game_audio_sync_store(RenHdcDualSenseDsp *dsp, const RenHdcStore *store);
+/* Returns bitmask RENHDRUM_ROUTE_MAIN (1) / RENHDRUM_ROUTE_PAD (2); `dsp` or `store` may be NULL. */
+int32_t renhdrum_game_audio_route(
+    const RenHdcDualSenseDsp *dsp,
+    const RenHdcStore *store,
+    int32_t cls
+);
+int32_t renhdrum_game_audio_push(
+    RenHdcDualSenseDsp *dsp,
+    uint32_t voice_id,
+    int32_t cls,
+    const float *mono_or_stereo,
+    size_t frames,
+    int32_t channels,
+    int32_t rate
+);
+int32_t renhdrum_game_audio_headphones(RenHdcDualSenseDsp *dsp, int32_t plugged);
+
+/* BARS / BWAV sound-name table and prefix-to-class classifier.
+   Host decompresses .bars.zs (if Zstd-compressed) before calling add_bars; call multiple times
+   for multiple BARS files. When multiple AMTA entries share one BWAV, the first name in table
+   order is kept. Thread-safe (internal mutex); set up during game load, then query from audio_core
+   or game threads. */
+typedef struct RenHdcSoundTable RenHdcSoundTable;
+RenHdcSoundTable *renhdrum_sound_table_create(void);
+void renhdrum_sound_table_destroy(RenHdcSoundTable *t);
+/* Returns newly added CRC32 entries (>= 0), or < 0 (RENHDRUM_ERR_DECODE_FAILED on malformed BARS). */
+int32_t renhdrum_sound_table_add_bars(RenHdcSoundTable *t, const uint8_t *bytes, size_t len);
+/* Rules text: lines "prefix=CLASS" (NONE/DEVICE/WEAPON/HIT/PICKUP/UI/ALERT/ENV/INSTRUMENT/RACE/DRIFT),
+   longest prefix wins, '#' comments. Returns active rule count (>= 0), or < 0 on error. */
+int32_t renhdrum_sound_table_set_rules(RenHdcSoundTable *t, const char *rules);
+/* wave_head: at least 16 bytes starting at "BWAV". Returns RENHDRUM_SND_* (RENHDRUM_SND_NONE if unknown). */
+int32_t renhdrum_sound_table_classify_wave(
+    const RenHdcSoundTable *t,
+    const uint8_t *wave_head,
+    size_t len
+);
+/* Writes NUL-terminated asset name for crc into buf[..buflen]. Returns length excluding NUL (> 0),
+   0 if crc is unknown (buf[0] = '\0'), or < 0 on error (RENHDRUM_ERR_INVALID_ARG if buffer too small). */
+int32_t renhdrum_sound_table_name_of(
+    const RenHdcSoundTable *t,
+    uint32_t crc,
+    char *buf,
+    size_t buflen
+);
 /* Experimental: Steam Controller (2026) grips, report 0x88, built from iafx's measurements (RenHDrum#5).
    Create with renhdrum_valve_grip_dsp_create[_ex], then use renhdrum_dualsense_dsp_set_half_target and
    renhdrum_dualsense_dsp_destroy on the handle. One report every RENHDRUM_VALVE_GRIP_PERIOD_NS_*.
@@ -399,6 +486,107 @@ int32_t renhdrum_tri_trigger_update(
    a streak started with or after trigger hold (gap > 30 ms starts a new streak) mutes new pulses
    while held and for 500 ms after the last call. */
 void renhdrum_tri_trigger_note_action(RenHdcTriTrigger *h, uint32_t now_ms);
+/* Shared adaptive trigger presets (Tier 2, one handle per trigger).
+   Priority rule (the core does not blend Tier 1 and Tier 2): while a preset is active and non-Off
+   (out11[0] != 0x05), the host sends the preset's 11 bytes; when the preset is Off, the host falls
+   back to renhdrum_tri_trigger_update as before.
+   tick returns 1 = send out11, 0 = nothing to send, < 0 = error (null pointer). */
+#define RENHDRUM_TRIG_OFF          0  /* Forced release: smooth free trigger */
+#define RENHDRUM_TRIG_TENSION      1  /* Progressive pull: bow, slingshot, charge (caps after 10 s) */
+#define RENHDRUM_TRIG_TWO_STAGE    2  /* Two-stage: half-pull aim/mode, break through to fire */
+#define RENHDRUM_TRIG_CRISP_SHOT   3  /* Crisp break: semi-auto firearm trigger */
+#define RENHDRUM_TRIG_AUTO_FIRE    4  /* Automatic fire: pulsing kick (caps at 5 s) */
+#define RENHDRUM_TRIG_EMPTY_SOFT   5  /* Empty soft: dry trigger with light bottom tap */
+#define RENHDRUM_TRIG_JAMMED       6  /* Jammed wall: blocked early (caps after 3 s, soft release) */
+#define RENHDRUM_TRIG_BRAKE        7  /* Progressive brake: heavier near full pull (caps after 8 s) */
+#define RENHDRUM_TRIG_ABS_BRAKE    8  /* ABS brake: pulsed release (falls back to Brake after 4 s) */
+#define RENHDRUM_TRIG_WHEELSPIN    9  /* Wheelspin / drift vibration (stops after 5 s) */
+#define RENHDRUM_TRIG_THROTTLE     10 /* Throttle pedal: light continuous curve (capped at strength 4) */
+#define RENHDRUM_TRIG_HEAVY_LOAD   11 /* Heavy load: carrying weight / raised shield (caps after 12 s) */
+#define RENHDRUM_TRIG_IMPACT_PULSE 12 /* One-shot 150 ms impact pulse overlay (>= 80 ms gap) */
+#define RENHDRUM_TRIG_ENGINE_ROUGH 13 /* Engine / rough surface vibration (caps after 10 s) */
+#define RENHDRUM_TRIG_KNOCK        14 /* One-shot 50 ms feedback push-back (shield block) */
+typedef struct RenHdcTriggerPreset RenHdcTriggerPreset;
+RenHdcTriggerPreset *renhdrum_trigger_preset_create(void);
+void renhdrum_trigger_preset_destroy(RenHdcTriggerPreset *h);
+void renhdrum_trigger_preset_set(RenHdcTriggerPreset *h, uint8_t preset_id, float level, uint32_t now_ms);
+int32_t renhdrum_trigger_preset_tick(RenHdcTriggerPreset *h, uint32_t now_ms, uint8_t *out11);
+
+/* High-level adaptive trigger director (builds on Tier 2 presets, independent L2/R2 sides).
+   Host reports player intents or item kind + pull depth + ammo + game rumble; core selects
+   presets, handles anti-chatter hold, pulse priority, rumble modulation, and one-shot Off. */
+typedef struct RenHdcTriggerDirector RenHdcTriggerDirector;
+#define RENHDRUM_INTENT_NONE      0
+#define RENHDRUM_INTENT_DRAW      1  /* sustained: pull tension -> TENSION */
+#define RENHDRUM_INTENT_AIM       2  /* sustained: aiming notch -> TWO_STAGE */
+#define RENHDRUM_INTENT_CHARGE    3  /* sustained: charge / heavy load -> HEAVY_LOAD */
+#define RENHDRUM_INTENT_ENGINE    4  /* sustained: engine / spell -> ENGINE_ROUGH */
+#define RENHDRUM_INTENT_BRAKE     5  /* sustained: progressive brake -> BRAKE */
+#define RENHDRUM_INTENT_THROTTLE  6  /* sustained: light throttle -> THROTTLE */
+#define RENHDRUM_INTENT_FIRE      7  /* event: shot/release (one-shot OFF for DRAW; IMPACT_PULSE for AIM/CHARGE) */
+#define RENHDRUM_INTENT_EMPTY     8  /* event: dry/empty -> EMPTY_SOFT */
+#define RENHDRUM_INTENT_IMPACT    9  /* event: hit/collision -> IMPACT_PULSE */
+#define RENHDRUM_INTENT_MENU     10  /* release both triggers immediately; ignore events until another intent */
+#define RENHDRUM_INTENT_QUIET    11  /* cutscene / instrument: release both triggers immediately; ignore events */
+#define RENHDRUM_INTENT_KNOCK    12  /* event: one hard push-back (shield block) -> KNOCK */
+
+#define RENHDRUM_ITEM_NONE       0
+#define RENHDRUM_ITEM_BOW        1  /* slingshot / bow: pull = DRAW by depth, release = FIRE */
+#define RENHDRUM_ITEM_AIM_TOOL   2  /* hookshot / grappling tool: pull = AIM, deep >= 0.95 = FIRE + IMPACT */
+#define RENHDRUM_ITEM_SPELL      3  /* sustained spell / tool: pull = ENGINE, follows game rumble */
+#define RENHDRUM_ITEM_HEAVY      4  /* hammer / heavy weapon: pull = CHARGE, rumble > 0.06 = IMPACT + quake */
+#define RENHDRUM_ITEM_GUN        5  /* firearm / charge gun: pull = CHARGE, ammo == 0 = EMPTY */
+#define RENHDRUM_ITEM_VEHICLE    6  /* L2 (side 0) = BRAKE, R2 (side 1) = THROTTLE */
+
+/* side: 0 = L2, 1 = R2. All setters are null-safe. */
+RenHdcTriggerDirector *renhdrum_trigger_director_create(void);
+void renhdrum_trigger_director_destroy(RenHdcTriggerDirector *d);
+void renhdrum_trigger_director_intent(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    uint8_t intent,
+    float level,
+    uint32_t now_ms
+);
+void renhdrum_trigger_director_item(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    uint8_t kind
+);
+void renhdrum_trigger_director_item_by_code(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    int32_t code
+);
+int32_t renhdrum_trigger_director_set_item_rules(
+    RenHdcTriggerDirector *d,
+    const char *rules
+);
+void renhdrum_trigger_director_pull(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    float depth01,
+    uint32_t now_ms
+);
+void renhdrum_trigger_director_ammo(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    int32_t n
+);
+void renhdrum_trigger_director_game_rumble(
+    RenHdcTriggerDirector *d,
+    float amp01,
+    uint32_t now_ms
+);
+/* Returns 1 = preset bytes written to out11 (send out11; includes one-shot OFF [0x05,0..]),
+   0 = nothing to send (if last sent was Off or never sent, host uses Tier 1 renhdrum_tri_trigger_update),
+   < 0 = error. */
+int32_t renhdrum_trigger_director_tick(
+    RenHdcTriggerDirector *d,
+    uint8_t side,
+    uint32_t now_ms,
+    uint8_t *out11
+);
 /* 47-byte DS5EffectsState_t USB blocks for HD Haptics (speaker open/release, single-trigger update/off).
    Returns 0 on success, -1 (RENHDRUM_ERR_NULL_PTR) if out47 is NULL. */
 #define RENHDRUM_DS5_EFFECTS_SIZE 47
@@ -433,8 +621,83 @@ int32_t renhdrum_xbox_rumble_push_half_sample(
 int32_t renhdrum_xbox_rumble_tick(RenHdcXboxRumble *rumble, int64_t now_us, uint16_t *out_motors4);
 int32_t renhdrum_xbox_rumble_resend(RenHdcXboxRumble *rumble);
 
+/* Experimental: Switch 2 Pro Controller (USB only, 057E:2069) HD Rumble 2 report 0x02 builder.
+   build_report returns 1 when out_report64 must be sent, 0 when nothing to send, < 0 on error. */
+typedef struct RenHdcPro2 RenHdcPro2;
+#define RENHDRUM_PRO2_REPORT_SIZE 64
+#define RENHDRUM_PRO2_PERIOD_US 15000
+#define RENHDRUM_PRO2_VID 0x057E
+#define RENHDRUM_PRO2_PID 0x2069
+#define RENHDRUM_PRO2_AMP_CEILING_DEFAULT 450
+RenHdcPro2 *renhdrum_pro2_create(uint16_t amp_ceiling);
+void renhdrum_pro2_destroy(RenHdcPro2 *h);
+int32_t renhdrum_pro2_push_half_sample(
+    RenHdcPro2 *h,
+    int64_t now_us,
+    bool is_right,
+    float al,
+    float fl,
+    float ah,
+    float fh
+);
+int32_t renhdrum_pro2_build_report(RenHdcPro2 *h, int64_t now_us, uint8_t *out_report64);
+int32_t renhdrum_pro2_silent_report(RenHdcPro2 *h, uint8_t *out_report64);
+
 /* Switch 2 rumble mode: 0 = Switch 1 default / untouched, 2 = Switch 2 Mode 2 translation */
 void renhdrum_set_nx2_mode(int32_t mode);
+
+/* Host compiled against this header can use DLL version v (renhdrum_version()). */
+#define RENHDRUM_ABI_COMPATIBLE(v) ((((uint32_t)(v)) >> 16) == ((uint32_t)RENHDRUM_VERSION >> 16) && ((uint32_t)(v)) >= (uint32_t)RENHDRUM_VERSION)
+
+#define RENHDRUM_FAMILY_NONE 0
+#define RENHDRUM_FAMILY_SWITCH1 1
+#define RENHDRUM_FAMILY_SWITCH2 2
+#define RENHDRUM_FAMILY_DUALSENSE 3
+#define RENHDRUM_FAMILY_DUALSENSE_EDGE 4
+#define RENHDRUM_FAMILY_XBOX 5
+#define RENHDRUM_FAMILY_STEAM 6
+#define RENHDRUM_DEVICE_EXPERIMENTAL 1u
+#define RENHDRUM_DEVICE_NO_HD_WRITE 2u      /* never send HD Rumble packets: the pad powers off (057E:2073) */
+#define RENHDRUM_DEVICE_COMBINED_JOYCON 4u  /* SDL's virtual Joy-Con pair */
+typedef struct RenHdcDeviceInfo {
+    uint32_t struct_size;       /* host sets sizeof(RenHdcDeviceInfo) */
+    int32_t family;
+    uint32_t flags;
+    int32_t steam_grip_format;  /* RENHDRUM_VALVE_GRIP_FORMAT_* or 0 */
+} RenHdcDeviceInfo;
+/* RENHDRUM_OK = known family, RENHDRUM_CLAIM_UNSUPPORTED_DEVICE = family NONE (out still filled). */
+int32_t renhdrum_device_classify(uint16_t vid, uint16_t pid, RenHdcDeviceInfo *out);
+
+#define RENHDRUM_CLAIM_OK 0
+#define RENHDRUM_CLAIM_UNSUPPORTED_DEVICE 1
+#define RENHDRUM_CLAIM_BLOCKED_BY_HOST_DRIVER 2
+#define RENHDRUM_CLAIM_RAW_PACKET_REFUSED 3
+#define RENHDRUM_CLAIM_AUDIO_ENDPOINT_MISSING 4
+#define RENHDRUM_CLAIM_AUDIO_FORMAT_MISMATCH 5
+#define RENHDRUM_CLAIM_WINUSB_MI01_REQUIRED 6
+#define RENHDRUM_CLAIM_ABI_MISMATCH 7
+#define RENHDRUM_CLAIM_NO_HD_WRITE 8
+/* Static English text with the fix, never NULL ("Unknown status." for other codes). */
+const char *renhdrum_claim_status_text(int32_t code);
+
+#define RENHDRUM_DEMO_QUICK_PING 0  /* 150 ms tap left, then right: which pad is this slot */
+#define RENHDRUM_DEMO_TECH_SHOW 1   /* ~2.4 s: tap, low-band sweep, high-band notes */
+#define RENHDRUM_DEMO_CHECKUP 2     /* ~4 s: tap, sweep, 4 notes, 4 strength steps, stop */
+/* Sample at t_ms since start. Returns 1 while running (feed both sides into the pad's usual sink:
+   engine push_sample, DualSense / Steam set_target, Xbox, Pro 2), 0 once finished (outputs zero),
+   <0 on error. */
+int32_t renhdrum_demo_sample(int32_t preset, uint32_t t_ms, RenHdSideSample *out_left, RenHdSideSample *out_right);
+
+/* Thread-safe send-rate meter used during checkup tests to record real packet writes. */
+typedef struct RenHdTestMeter RenHdTestMeter;
+/* Allocates a new meter; free with renhdrum_test_meter_destroy. */
+RenHdTestMeter *renhdrum_test_meter_create(void);
+/* Frees a meter (NULL is a no-op). */
+void renhdrum_test_meter_destroy(RenHdTestMeter *meter);
+/* Records one real packet write at monotonic timestamp t_us (NULL is a no-op). */
+void renhdrum_test_meter_record(RenHdTestMeter *meter, uint64_t t_us, bool ok);
+/* Formats "sent <ok>/<total>, <avg> ms avg, stuck <yes|no>" into out; returns bytes written (<0 on error). */
+int32_t renhdrum_test_meter_format(const RenHdTestMeter *meter, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

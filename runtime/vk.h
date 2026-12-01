@@ -140,6 +140,9 @@ void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int
 // sharpness is 0, or linear scaling with no sharpen; or the pass is not available): the caller blits.
 int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int pq, int sw, int sh,
                   const int crop[4], VkImage dst, const int out[4]);
+// RCAS on another upscaler's picture (vk_fsr.c): in (sampled) to out (storage, RGBA16F), w x h, sharp 1..100 as the
+// Sharpness setting; records one dispatch, the caller orders it; 0 when the passes are not available.
+int vk_fsr_rcas(VkCommandBuffer cb, VkImageView in, VkImageView out, uint32_t w, uint32_t h, int sharp);
 void vk_fsr_idle(void);      // the picture skips the pass: its images go back
 void vk_fsr_release(void);   // before the device goes away
 // SMAA on the present (vk_smaa.c): with DKB_SMAA = low|medium|high, records SMAA of the rectangle to {x, y, w, h} of the

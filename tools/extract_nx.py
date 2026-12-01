@@ -9,8 +9,7 @@ the manifest and the block index, and (unless --no-verify) the SHA-256 of every 
 per-16-KiB CRC-32C slices, which the file SHA-256 covers. NX 0.3 source resources are ignored. Blocks are RAW or zstd,
 as in the specification; there is no encryption.
 
-A snapshot is a complete tree, so an update's RomFS already holds every file; laying it over the base (as for a .nup)
-gives the same files plus any the update deleted.
+A snapshot is a complete tree. An update supplies the whole selected ExeFS and RomFS (NXFormat SPEC.md, section 8).
 """
 import hashlib
 import struct
@@ -65,10 +64,11 @@ class _Files:
 
 
 class Nx:
-    def __init__(self, path, nup):
-        """`nup` is the extract_nup module of the caller, whose NupError, Package and safe_name this uses, so errors
-        and packages are the ones the caller handles."""
-        self.nup = nup
+    def __init__(self, path, package_type, error_type, safe_name):
+        """Use the caller's package and error types even when setup loads the extractor directly from a file."""
+        self.package_type = package_type
+        self.error_type = error_type
+        self.safe_name = safe_name
         self.path = Path(path)
         self.f = open(self.path, 'rb')
         try:
@@ -78,7 +78,7 @@ class Nx:
             raise
 
     def error(self, text):
-        return self.nup.NupError('NX: ' + text)
+        return self.error_type('NX: ' + text)
 
     def close(self):
         self.f.close()
@@ -168,9 +168,9 @@ class Nx:
                 if not flags & ADDON_TITLE_ID:
                     continue
                 title = struct.unpack_from('<Q', content_id)[0]
-            pkg = self.nup.Package(len(self.packages), (title, root, self._child(root, 'exefs'),
+            pkg = self.package_type(len(self.packages), (title, root, self._child(root, 'exefs'),
                                                         self._child(root, 'romfs'), version, SNAP_KINDS[kind],
-                                                        1 if kind == 3 else 0, 0, 0, 0, 0))
+                                                        1 if kind == 3 else 0, 0, 0, 0, 0), complete_snapshot=True)
             if ver_off != 0xFFFFFFFF:
                 pkg.display_version = pool[ver_off:ver_off + ver_len].decode('utf-8', 'replace')
             self.packages.append(pkg)
@@ -185,6 +185,11 @@ class Nx:
         if first + count > self.ref_count:
             raise self.error('file block references outside the table')
         return size, first, count, sha
+
+    def file_identity(self, idx):
+        # The manifest carries both fields, independent of how many blocks store the file.
+        size, _, _, sha = self.file_record(idx)
+        return size, sha
 
     def block_id(self, ref):
         return struct.unpack_from('<I', self.man, self.ref_off + ref * 4)[0]
@@ -219,7 +224,7 @@ class Nx:
         if dir_index in path:
             raise self.error('directory cycle')
         for name, kind, target in self.entries(dir_index):
-            parts = prefix + (self.nup.safe_name(name),)
+            parts = prefix + (self.safe_name(name),)
             if kind == 2:
                 yield parts, target
             else:

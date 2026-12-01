@@ -10,6 +10,10 @@ the project's own Windows launcher, `DKB-Launcher.exe`, which installs and updat
 
 ## How it sets the game up
 
+The optional update and DLC inputs require [RecompLauncher 0.90 Beta 24](https://github.com/elripalda/RecompLauncher/releases/tag/v0.90.0-beta.24)
+or later. For a full build, use [Beta 68](https://github.com/elripalda/RecompLauncher/releases/tag/v0.90.0-beta.68)
+or later. Earlier versions can stop an active build after five minutes.
+
 The package carries `recomplauncher.json` (source: `tools/release/recomplauncher.json`). The launcher reads it and:
 
 1. Asks for your own copy of the game, either a `.nup` file or a folder containing `exefs/` and `romfs/`.

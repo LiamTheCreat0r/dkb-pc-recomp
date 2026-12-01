@@ -1416,6 +1416,36 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
                        check=True, capture_output=True)
         return out
 
+    def test_nx_base_installs_with_a_separate_nup_addon(self):
+        from nx_extract_test import APP, build as build_nx
+
+        for name in ('extract_nx.py', 'romfs_index.py', 'check_content.py'):
+            shutil.copy(ROOT / 'tools' / name, self.root / 'tools')
+        base = Path(self.work.name) / 'base.nx'
+        addon = Path(self.work.name) / 'addon.nup'
+        base.write_bytes(build_nx([(0, 0, 0, bytes(16), {'exefs': tree(self.exefs), 'romfs': tree(self.romfs)})],
+                                  use_zstd=False))
+        addon.write_bytes(build_nup([(2, APP + 0x1000, 1, {'romfs': {'bonus.bin': b'bonus'}})]))
+        self.options.exefs = self.options.romfs = None
+        self.options.nup = [base, addon]
+
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertEqual((self.dest / 'exefs/main').read_bytes(), (self.exefs / 'main').read_bytes())
+        self.assertEqual((self.dest / 'aoc-0/romfs.bin').read_bytes(), b'bonus')
+
+    def test_invalid_nx_header_is_reported_before_setup_writes(self):
+        shutil.copy(ROOT / 'tools/extract_nx.py', self.root / 'tools')
+        path = Path(self.work.name) / 'bad.nx'
+        path.write_bytes(b'NXAR')
+        self.options.exefs = self.options.romfs = None
+        self.options.nup = path
+
+        code, events = self.run_install()
+        self.assertEqual(code, 1)
+        self.assertEqual(next(e['id'] for e in events if e['type'] == 'error'), 'dkb.nup_invalid')
+        self.assertFalse(self.dest.exists())
+
     def test_nup_base_installs_the_same_data_as_its_folders(self):
         path = self.write_nup()
         code, events = self.run_install()
@@ -1458,6 +1488,52 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.options.nup = None
         self.assertEqual(self.run_install()[0], 0)
         self.assertEqual(self.calls, [])
+
+    def check_nup_dlc_change(self, split):
+        base = self.write_nup()
+        archive = base.with_name('dlc.nup') if split else base
+        update = (1, self.TITLE | 0x800, 1, {'exefs': tree(self.exefs), 'romfs': {'patch.bin': b'unchanged'}})
+        if split:
+            patch = base.with_name('update.nup')
+            patch.write_bytes(build_nup([update]))
+            self.options.nup = [base, patch, archive]
+            packages = []
+        else:
+            packages = [(0, self.TITLE, 0, {'exefs': tree(self.exefs), 'romfs': tree(self.romfs)}), update]
+        for name in ('romfs_index.py', 'check_content.py'):
+            shutil.copy(ROOT / 'tools' / name, self.root / 'tools')
+
+        def archive_with_dlc(content, older=b'aaa'):
+            title = self.TITLE + 0x1001
+            return build_nup([*packages, (2, title, 1, {'romfs': {'d.bin': older}}),
+                              (2, title, 2, {'romfs': {'d.bin': content}})])
+
+        original, updated = archive_with_dlc(b'old'), archive_with_dlc(b'new')
+        self.assertEqual(len(original), len(updated))
+        archive.write_bytes(original)
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        installed = self.dest / 'aoc-1' / 'romfs.bin'
+        self.assertEqual(installed.read_bytes(), b'old')
+
+        archive.write_bytes(updated)
+        self.options.nup = None   # resume using the recorded input paths
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertEqual(installed.read_bytes(), b'new')
+
+        # The older version was not selected. Replacing it must leave the installed data checkpoint current.
+        archive.write_bytes(archive_with_dlc(b'new', older=b'bbb'))
+        self.calls.clear()
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertEqual(self.calls, [])
+
+    def test_changed_dlc_in_split_nup_invalidates_data_checkpoint(self):
+        self.check_nup_dlc_change(split=True)
+
+    def test_changed_dlc_in_combined_nup_invalidates_data_checkpoint(self):
+        self.check_nup_dlc_change(split=False)
 
     def test_removed_recorded_nup_updates_from_installed_game_data(self):
         path = self.write_nup()

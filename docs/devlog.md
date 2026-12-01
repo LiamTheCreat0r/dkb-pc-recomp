@@ -15,6 +15,15 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
   #603 keeps NaN and overflow out of the vectors and drops the store's cost without a temporal upscaler; #605 names the
   reason in the reactive mask's release log; #601 corrects the FSR 4 GPU list and AMD's license note. On the Beat
   Tunnel with FSR 3.1 on an RTX 5060 Ti: 92.8 skinned draws a frame, 0.127 ms of recording and 0.035 ms of GPU.
+- **Sharper FSR 3.1** (#607, roverdrubber): `fsr3_sharpness` (0 to 100, live) runs RCAS on FSR 3.1's picture before the
+  HUD, and `lod_bias = amd` uses AMD's mip bias for upscaling (log2(render / display) - 1, -1.58 at 1.5x). Both off by
+  default; run here on an RTX 5060 Ti with FSR 3.1 and both on, no fault.
+- **oshoubber's batch** (#608, #610 to #615): setup opens `.nx` archives in preflight, installs an NX update's
+  complete snapshot and reinstalls DLC when its files change; RenHDrum's bridge and DLL move to v0.7.0 (files checked
+  against the upstream tag, licenses byte-identical, DLL hash pinned); batched write-backs read the right shadow pool
+  when two pools share a page (#613, Linux shadow path); skinned objmv history stays paired with the right draw
+  (#614); the flight viewer works on trimmed captures (#615). #609 (RecompLauncher update and DLC inputs) waits for
+  the oldest launcher version that drops empty optional arguments.
 - **#533 (missing soil in the Beat Tunnel)**: the reporter's save and input recording replay with the soil in place
   here, on current `bananza`, on the 0.5.4 runtime and with the reporter's settings, so the cause lies with the RTX
   3080 or its driver; a retest with cleared shader caches is asked.

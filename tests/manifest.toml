@@ -21,6 +21,12 @@ area = "tools"
 cmd = ["{python}", "tests/nup_extract_check.py"]
 
 [[test]]
+name = "flight-view"
+tier = 0
+area = "tools"
+cmd = ["{python}", "tests/flight_view_test.py"]
+
+[[test]]
 name = "worktree"
 tier = 0
 area = "tools"
@@ -279,6 +285,13 @@ name = "mirror-wb-diff"
 tier = 1
 area = "gfx"
 cmd = ["{python}", "tests/mirror_wb_diff_test.py", "--cc", "{cc}", "--deps", "{deps}", "--spirv-val", "{spirv_val}", "--out", "{out}"]
+
+[[test]]
+name = "shadow-writeback"
+tier = 1
+area = "gfx"
+paths = ["runtime/vk_memory.c", "runtime/nvn_pool_index.h", "tests/shadow_writeback_test.py"]
+cmd = ["{python}", "tests/shadow_writeback_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
 
 [[test]]
 name = "commit-later-lock"
@@ -702,6 +715,12 @@ name = "draw-merge-ready"
 tier = 1
 area = "gfx"
 cmd = ["{python}", "tests/draw_merge_ready_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+
+[[test]]
+name = "objmv-pairing"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/objmv_pairing_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
 
 [[test]]
 name = "usnap-list"
