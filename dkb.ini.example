@@ -216,6 +216,13 @@
 # the default) to 100 (most). Applies on top of sharpness, which sharpens the finished frame when the window is larger
 # than it. Takes effect at once.
 # fsr3_sharpness = 0
+# While FSR 3.1 upscales (upscaler = fsr3, or fsr4 without AMD's library; experimental): AMD's shading-change scale in
+# whole percent, 100 (the default: AMD's own value, nothing changes) to 0. A lower value keeps FSR 3.1's history where
+# the shading changes, which removes the speckle on fine bright edges: under the Canyon Layer title, 309 changed pixels
+# a frame in a patch of sunlit path at 100, 165 at 50 and 27 at 25 (FSR 4: 11). At 25 faces ghosted with objmv = 0 and
+# not with objmv = 2, so pair low values with objmv = 2. reactive_mask = on brings the speckle back (897 at 25). A
+# fraction such as 0.25 is not a whole number and reads as 100. Takes effect at once and keeps FSR 3.1's history.
+# fsr3_shading_change = 100
 # How the finished picture is scaled to the window, with any upscaler (the menu's Window scaling filter row): fsr1 (the
 # default: AMD FSR 1 where the window is larger than the game's picture, as before, and nothing else), or linear,
 # catmull_rom or lanczos, which also sharpen with Sharpness at any window size and scale the game's own HDR picture

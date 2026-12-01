@@ -515,6 +515,14 @@ needs = ["cc"]
 paths = ["runtime/vk_fsr3.c"]
 
 [[test]]
+name = "fsr3-shading-change"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/fsr3_shading_change_test.py", "--cc", "{cc}"]
+needs = ["cc"]
+paths = ["runtime/vk_fsr3.c", "runtime/cfg.c"]
+
+[[test]]
 name = "fsr-rcas-clamp"
 tier = 0
 area = "shaders"
