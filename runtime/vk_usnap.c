@@ -43,7 +43,13 @@
 #define MAX_RANGE (64u << 10)
 #define ARENA_MIN (4u << 20)
 #define CALL_DEPTH 16
-#define RNG_C4 1ull             // low bit of Rng.lo (0 after ALIGN): range holds a VS/FS c4 binding (merge_pick)
+// Flags in the low bits of Rng.lo: a range's address is its binding's rounded down to ALIGN here (collect) and in the
+// recording lists (nvn_api_cmd.c UBO_ALIGN, UBO_RNG_FLAGS: the same bits), so the bits below ALIGN are free. A merged
+// range carries the union of its bindings' flags, and every address taken from a flagged lo masks RNG_FLAGS.
+#define RNG_C4 1ull             // a VS/FS c4 binding of at most 256 bytes (vk_exec_draw.c merge_pick)
+#define RNG_OBJ 2ull            // a block DKB_OBJMV's store reads, while it is on (nvn_api.h nvn_ubo_obj_binding)
+#define RNG_FLAGS (RNG_C4 | RNG_OBJ)
+_Static_assert(RNG_FLAGS < ALIGN, "the range flags sit below ALIGN, in bits an aligned address leaves 0");
 #define REG_NO_CPU UINT64_MAX   // Reg.cpu_off when the region is not mirrored into cpu_buf
 
 typedef struct Arena {
@@ -66,7 +72,7 @@ static struct {
     uint64_t fence, gen;
     uint64_t dseq;              // drops made so far (vk_usnap_drops)
     Arena *arena;
-    uint8_t *cpu;               // this submission's cached host copy of c4 regions (at each region's cpu_off)
+    uint8_t *cpu;               // this submission's cached host copy of the regions cpu_reads picks (at their cpu_off)
     Rng *col;                   // collected ranges
     int ncol, ccol;
     Reg *reg;                   // merged, sorted by lo, disjoint
@@ -89,16 +95,24 @@ static struct {
 static void gen_bump(void) { __atomic_add_fetch(&U.gen, 1, __ATOMIC_RELEASE); }
 
 // The arena is written once, in order, and lives in device-local memory through the BAR where the device has it: for
-// the CPU it is uncached, and reading a 256-byte block back takes microseconds. When DKB_DRAW_MERGE is active for a
-// submission (vk_exec.c record_impl), regions holding VS/FS c4 bindings (index 1, size <= 256) are also mirrored into
-// cached host memory; vk_usnap_bytes and vk_usnap_bytes_aligned read from cpu_buf for those regions and fall back to
-// the arena map for others. One submission records at a time (vk_exec_record), so the one buffer, grown as needed,
-// serves every submission.
+// the CPU it is uncached, and reading a 256-byte block back takes microseconds. So the regions whose blocks the CPU
+// reads are also mirrored into cached host memory (cpu_buf, at each region's cpu_off); vk_usnap_bytes and
+// vk_usnap_bytes_aligned read from there for those regions and fall back to the arena map for others. vk_exec.c
+// record_impl sets per submission what is mirrored (cpu_reads), by the flags of the ranges merged into a region:
+// - 0: nothing;
+// - 1 (DKB_DRAW_MERGE): the regions holding a VS/FS c4 binding of at most 256 bytes (RNG_C4), whose blocks the draw
+//   merge reads (vk_exec_draw.c);
+// - 2 (DKB_OBJMV): those, and the regions holding a block the object motion store reads (RNG_OBJ: the vertex stage's
+//   camera block and its 256-byte object blocks in c4 to c17; nvn_api.h nvn_ubo_obj_binding,
+//   vk_objmv.c note and geo_note; vk_dlss.c vk_dlss_scene_draw reads the same camera block).
+// The other regions are read by the GPU alone, and mirroring them too would cost the replay thread a second copy of
+// their bytes. A block the CPU reads from a region left out is still read, from the arena: correct, only slower. One
+// submission records at a time (vk_exec_record), so the one buffer, grown as needed, serves every submission.
 static int cpu_reads;
 static uint8_t *cpu_buf;
 static uint64_t cpu_cap;
 
-void vk_usnap_cpu_reads(int on) { __atomic_store_n(&cpu_reads, on != 0, __ATOMIC_RELAXED); }
+void vk_usnap_cpu_reads(int on) { __atomic_store_n(&cpu_reads, on, __ATOMIC_RELAXED); }
 
 static Arena *free_arenas;
 static PlatMutex free_lock = PLAT_MUTEX_INIT;
@@ -155,22 +169,23 @@ static void arena_done(void *arg) {   // completion thread: the GPU has read it
 
 // Ranges collected this submission, through a direct-mapped cache on lo (hashed, so ranges a power of two apart do not
 // share a slot). Under USNAP_FAST a range the cache still holds was collected earlier in this submission, and is not
-// appended again. The merge in vk_usnap_begin takes the union of the ranges and a repeat adds nothing to it, so the
-// merged regions are the same. An empty slot has hi 0, which no collected range has: a range ends above its address,
-// and the address is not 0.
+// appended again. The merge in vk_usnap_begin takes the union of the ranges and of their flags, and a repeat adds
+// nothing to either, so the merged regions are the same. A repeat with a flag the slot lacks is appended, and the slot
+// takes that flag too. An empty slot has hi 0, which no collected range has: a range ends above its address, and the
+// address is not 0.
 #define SEEN_BITS 8
 static Rng seen[1 << SEEN_BITS];
 
 static void add_range(Rng r) {
     if (U.fast) {
-        uint64_t rlo = r.lo & ~RNG_C4;
+        uint64_t rlo = r.lo & ~RNG_FLAGS;
         Rng *s = &seen[((rlo / ALIGN) * 0x9E3779B97F4A7C15ull) >> (64 - SEEN_BITS)];
-        if ((s->lo & ~RNG_C4) == rlo && s->hi == r.hi) {
-            if ((s->lo & RNG_C4) || !(r.lo & RNG_C4)) {
+        if ((s->lo & ~RNG_FLAGS) == rlo && s->hi == r.hi) {
+            if (!(r.lo & ~s->lo & RNG_FLAGS)) {
                 U.repeats++;
                 return;
             }
-            s->lo |= RNG_C4;
+            s->lo |= r.lo & RNG_FLAGS;
         } else {
             *s = r;
         }
@@ -187,7 +202,17 @@ static void col_append(const nvn_range_list *l) {
     U.cols += l->n;
 }
 
+// RNG_OBJ while DKB_OBJMV's store is on, else 0: nvn_ubo_obj_on, read once, the value the recording threads flag
+// their lists by, so that a walked recording gets the flags its list would have (list_check). The replay thread only.
+static int obj_mode;   // nvn_ubo_obj_on() + 1; 0: not read yet
+
+static uint64_t obj_flag(void) {
+    if (!obj_mode) obj_mode = (nvn_ubo_obj_on() != 0) + 1;
+    return obj_mode > 1 ? RNG_OBJ : 0;
+}
+
 static void collect(const op_hdr *h, int depth, int allow_callee_lists) {
+    const uint64_t obj = obj_flag();
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
             rt_fatal("vk_usnap: corrupt command record at %p: op %u size %u", (const void *)h, h->op, h->size);
@@ -207,13 +232,14 @@ static void collect(const op_hdr *h, int depth, int allow_callee_lists) {
             const p_bind_buf *b = a;
             if (b->addr && b->size) {
                 uint64_t n = b->size < MAX_RANGE ? b->size : MAX_RANGE;
-                uint64_t c4 = (b->index == 1 &&
-                               (b->stage == NVN_SHADER_STAGE_VERTEX || b->stage == NVN_SHADER_STAGE_FRAGMENT) &&
-                               b->size <= 256)
-                                  ? RNG_C4
-                                  : 0;
+                uint64_t f = (b->index == 1 &&
+                              (b->stage == NVN_SHADER_STAGE_VERTEX || b->stage == NVN_SHADER_STAGE_FRAGMENT) &&
+                              b->size <= 256)
+                                 ? RNG_C4
+                                 : 0;
+                if (__builtin_expect(obj != 0, 0) && nvn_ubo_obj_binding(b->stage, b->index, b->size)) f |= obj;
                 U.cols++;
-                add_range((Rng){(b->addr & ~(uint64_t)(ALIGN - 1)) | c4, b->addr + n});
+                add_range((Rng){(b->addr & ~(uint64_t)(ALIGN - 1)) | f, b->addr + n});
             }
         }
         h = nvn_op_next(h);
@@ -221,7 +247,7 @@ static void collect(const op_hdr *h, int depth, int allow_callee_lists) {
 }
 
 static int by_lo(const void *a, const void *b) {
-    uint64_t x = ((const Rng *)a)->lo & ~RNG_C4, y = ((const Rng *)b)->lo & ~RNG_C4;
+    uint64_t x = ((const Rng *)a)->lo & ~RNG_FLAGS, y = ((const Rng *)b)->lo & ~RNG_FLAGS;
     return x < y ? -1 : x > y;
 }
 #define WROTE_LESS(x, y) ((x)->lo < (y)->lo)
@@ -257,15 +283,15 @@ static int list_knob(void) {
 // Lists are built whenever the knob is on or "ab": the A/B decides per submission whether vk_usnap_begin uses them.
 int nvn_ubo_lists_on(void) { return list_knob() != 0; }
 
-#define RNG_LESS(x, y) (((x)->lo & ~RNG_C4) < ((y)->lo & ~RNG_C4))
+#define RNG_LESS(x, y) (((x)->lo & ~RNG_FLAGS) < ((y)->lo & ~RNG_FLAGS))
 MSORT_DEFINE(sort_rng, Rng, RNG_LESS)   // per recording, on its thread, with a buffer of that thread
 
 // Sorted ranges that overlap or touch merged in place, as vk_usnap_begin merges U.col; returns how many are left.
 static size_t rng_merge(Rng *r, size_t n) {
     size_t m = 0;
     for (size_t i = 0; i < n; i++) {
-        if (m && (r[i].lo & ~RNG_C4) <= r[m - 1].hi) {
-            r[m - 1].lo |= r[i].lo & RNG_C4;
+        if (m && (r[i].lo & ~RNG_FLAGS) <= r[m - 1].hi) {
+            r[m - 1].lo |= r[i].lo & RNG_FLAGS;
             if (r[i].hi > r[m - 1].hi) r[m - 1].hi = r[i].hi;
         } else {
             r[m++] = r[i];
@@ -274,32 +300,33 @@ static size_t rng_merge(Rng *r, size_t n) {
     return m;
 }
 
-// r: n normalized ranges (lo & ~RNG_C4 aligned to ALIGN, hi > lo & ~RNG_C4; callee-merged ranges may exceed MAX_RANGE),
-// sorted by lo & ~RNG_C4 and merged in place; returns how many are left. Called on any recording thread.
+// r: n normalized ranges (lo & ~RNG_FLAGS aligned to ALIGN, hi > lo & ~RNG_FLAGS; callee-merged ranges may exceed
+// MAX_RANGE), sorted by lo & ~RNG_FLAGS and merged in place, their flags ORed; returns how many are left. Called on any
+// recording thread.
 size_t nvn_ubo_list_build(nvn_range *r, size_t n) {
     static _Thread_local Rng *tmp;
     static _Thread_local size_t ctmp;
     size_t k = 0;
     for (size_t i = 0; i < n; i++)
-        if (r[i].hi > (r[i].lo & ~RNG_C4)) r[k++] = r[i];
+        if (r[i].hi > (r[i].lo & ~RNG_FLAGS)) r[k++] = r[i];
     if (k <= 1) return k;
     if (k <= 16) {
         for (size_t i = 1; i < k; i++) {
             Rng v = r[i];
-            uint64_t vlo = v.lo & ~RNG_C4;
+            uint64_t vlo = v.lo & ~RNG_FLAGS;
             size_t j = i;
-            while (j > 0 && (r[j - 1].lo & ~RNG_C4) > vlo) r[j] = r[j - 1], j--;
+            while (j > 0 && (r[j - 1].lo & ~RNG_FLAGS) > vlo) r[j] = r[j - 1], j--;
             r[j] = v;
         }
         return rng_merge(r, k);
     }
     size_t s = 1;
-    while (s < k && (r[s].lo & ~RNG_C4) >= (r[s - 1].lo & ~RNG_C4)) s++;
+    while (s < k && (r[s].lo & ~RNG_FLAGS) >= (r[s - 1].lo & ~RNG_FLAGS)) s++;
     if (s >= k) return rng_merge(r, k);
     if (k >= 256 && k <= (size_t)INT32_MAX) {
         uint64_t lo = UINT64_MAX, hi = 0;
         for (size_t i = 0; i < k; i++) {
-            uint64_t x = r[i].lo & ~RNG_C4;
+            uint64_t x = r[i].lo & ~RNG_FLAGS;
             if (x < lo) lo = x;
             if (x > hi) hi = x;
         }
@@ -316,12 +343,14 @@ size_t nvn_ubo_list_build(nvn_range *r, size_t n) {
             for (int pass = 0; pass < passes; pass++) {
                 int shift = pass * RADIX_BITS;
                 uint32_t count[1 << RADIX_BITS] = {0};
-                for (size_t i = 0; i < k; i++) count[((src[i].lo & ~RNG_C4) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++;
+                for (size_t i = 0; i < k; i++)
+                    count[((src[i].lo & ~RNG_FLAGS) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++;
                 for (size_t b = 0, sum = 0; b < (1u << RADIX_BITS); b++) {
                     uint32_t c = count[b];
                     count[b] = (uint32_t)sum, sum += c;
                 }
-                for (size_t i = 0; i < k; i++) dst[count[((src[i].lo & ~RNG_C4) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++] = src[i];
+                for (size_t i = 0; i < k; i++)
+                    dst[count[((src[i].lo & ~RNG_FLAGS) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++] = src[i];
                 Rng *t = src;
                 src = dst, dst = t;
             }
@@ -341,11 +370,11 @@ static void sort_col(void) {
     static int ctmp;
     int n = U.ncol, s = 1;
     // In order already (one recording's list, DKB_USNAP_LIST): a stable sort would leave it as it is.
-    while (s < n && (U.col[s].lo & ~RNG_C4) >= (U.col[s - 1].lo & ~RNG_C4)) s++;
+    while (s < n && (U.col[s].lo & ~RNG_FLAGS) >= (U.col[s - 1].lo & ~RNG_FLAGS)) s++;
     if (s >= n) return;
     uint64_t lo = UINT64_MAX, hi = 0;
     for (int i = 0; i < n; i++) {
-        uint64_t x = U.col[i].lo & ~RNG_C4;
+        uint64_t x = U.col[i].lo & ~RNG_FLAGS;
         if (x < lo) lo = x;
         if (x > hi) hi = x;
     }
@@ -362,12 +391,13 @@ static void sort_col(void) {
     Rng *src = U.col, *dst = tmp;
     for (int pass = 0; pass < passes; pass++) {
         int shift = pass * RADIX_BITS, count[1 << RADIX_BITS] = {0};
-        for (int i = 0; i < n; i++) count[((src[i].lo & ~RNG_C4) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++;
+        for (int i = 0; i < n; i++) count[((src[i].lo & ~RNG_FLAGS) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++;
         for (int k = 0, sum = 0; k < 1 << RADIX_BITS; k++) {
             int c = count[k];
             count[k] = sum, sum += c;
         }
-        for (int i = 0; i < n; i++) dst[count[((src[i].lo & ~RNG_C4) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++] = src[i];
+        for (int i = 0; i < n; i++)
+            dst[count[((src[i].lo & ~RNG_FLAGS) - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++] = src[i];
         Rng *t = src;
         src = dst, dst = t;
     }
@@ -771,15 +801,17 @@ static void usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     wr_prune();
     uint64_t t2 = kern_now_ns();
     U.t_collect += t1 - t0, U.t_sort += t2 - t1;
-    // merge, keeping only what lies wholly in one imported pool and no GPU write in flight touches
+    // merge, keeping only what lies wholly in one imported pool and no GPU write in flight touches; a region with a
+    // flag of cpu_mask is mirrored into cpu_buf as well (cpu_reads, above)
     int want_cpu = __atomic_load_n(&cpu_reads, __ATOMIC_RELAXED);
+    const uint64_t cpu_mask = want_cpu > 1 ? RNG_C4 | RNG_OBJ : want_cpu ? RNG_C4 : 0;
     U.nreg = 0;
     uint64_t total = 0, cpu_total = 0;
     int wr_cur = 0;
     for (int i = 0; i < U.ncol;) {
-        uint64_t lo = U.col[i].lo & ~RNG_C4, hi = U.col[i].hi, c4 = U.col[i].lo & RNG_C4;
-        for (i++; i < U.ncol && (U.col[i].lo & ~RNG_C4) <= hi; i++) {
-            c4 |= U.col[i].lo & RNG_C4;
+        uint64_t lo = U.col[i].lo & ~RNG_FLAGS, hi = U.col[i].hi, fl = U.col[i].lo & RNG_FLAGS;
+        for (i++; i < U.ncol && (U.col[i].lo & ~RNG_FLAGS) <= hi; i++) {
+            fl |= U.col[i].lo & RNG_FLAGS;
             if (U.col[i].hi > hi) hi = U.col[i].hi;
         }
         VkMemSpan sp;
@@ -801,7 +833,7 @@ static void usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
             continue;
         }
         if (U.nreg == U.creg) U.reg = grow(U.reg, &U.creg, sizeof *U.reg);
-        uint64_t coff = (want_cpu && c4) ? cpu_total : REG_NO_CPU;
+        uint64_t coff = (fl & cpu_mask) ? cpu_total : REG_NO_CPU;
         if (coff != REG_NO_CPU) cpu_total += hi - lo;
         U.reg[U.nreg++] = (Reg){lo, hi, total, coff, 0};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);

@@ -51,6 +51,7 @@
 #include "platform/platform.h"
 #include "temporal_idle.h"
 #include "vk.h"
+#include "vk_objmv.h"
 #include "vk_rec.h"
 
 #include "fsr4_prep_spv.h"
@@ -784,6 +785,7 @@ int vk_fsr4_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
         return -1;   // it may have bound its own pipeline: the caller binds the game's again for this frame's upscale
     }
     vk_fsr3_io_out(cb, G.output.view, ov, ow, oh);   // the caller's full barrier follows
+    if (vk_objmv_on) vk_objmv_view(cb, &t, w, h, ov, ow, oh);   // DKB_OBJMV=3: the motion vectors in its place
     t.reset = reset;
     vk_temporal_done(&t, w, h, ow);
     vk_fsr3fi_note_picture(cb, out);   // the picture before the game's HUD, for AMD's frame interpolation

@@ -29,6 +29,7 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_objmv.h"
 #include "vk_spec.h"
 #include "platform/platform.h"
 
@@ -381,6 +382,7 @@ void gfx_exit_log(void) {
     if (plat_xchg32(&done, 1)) return;
     if (!gfx_replay_async()) nowait_log(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), 1);
     else if (r_started) replay_log(game_frames, 1);
+    vk_objmv_exit_log();   // DKB_OBJMV's totals
 }
 
 static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {

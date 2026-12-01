@@ -32,6 +32,7 @@
 #include "temporal_idle.h"
 #include "vk.h"
 #include "vk_exec.h"
+#include "vk_objmv.h"
 #include "vk_spec.h"
 #include "vk_dlssg.h"
 
@@ -371,9 +372,11 @@ static void full_barrier(VkCommandBuffer cb) {
 static int inputs_images(VkCommandBuffer cb, uint32_t ow, uint32_t oh) {
     if (F.mv && F.depth && F.iw == ow && F.ih == oh) return 1;
     drop_inputs();
-    // the motion vectors are also copied out, into the image DLSS Frame Generation shares with D3D12 (vk_dlssg.cpp)
-    if (!zero_image(cb, VK_FORMAT_R16G16_SFLOAT, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    &F.mv, &F.mv_a, &F.mv_v) ||
+    // the motion vectors are also copied out, into the image DLSS Frame Generation shares with D3D12 (vk_dlssg.cpp),
+    // and with DKB_OBJMV=2 and up drawn into as well (vk_objmv_pass.c)
+    VkImageUsageFlags mv_usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS) mv_usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (!zero_image(cb, VK_FORMAT_R16G16_SFLOAT, ow, oh, mv_usage, &F.mv, &F.mv_a, &F.mv_v) ||
         !zero_image(cb, VK_FORMAT_R32_SFLOAT, ow, oh, 0, &F.depth, &F.depth_a, &F.depth_v)) {
         drop_inputs();
         return 0;
@@ -808,6 +811,10 @@ int vk_temporal_inputs(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, 
                     m[r * 4 + k] = v;
                 }
             mv_pass(cb, zv, m, w, h, t->jx, t->jy);
+            // DKB_OBJMV: the rigid and terrain draws that moved by themselves get their own motion over the camera's,
+            // when the last camera is the frame just before (the store pairs a draw with that frame only)
+            if (vk_objmv_on && frames_now() - J.frame == 1)
+                vk_objmv_pass(cb, t, J.prev_vp, zv, &S.z, S.zlevel, S.zlayer, w, h, frames_now() + 1);
             memcpy(t->to_prev, m, sizeof t->to_prev);
             t->reset = 0;
         } else {
@@ -898,6 +905,7 @@ int vk_dlss_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
     ph = perf_ph_begin_cpu();
     NgxResult r = ngx_eval(cb, F.h, params, NULL);
     perf_ph_end(PERF_PH_DLSS_EVAL, ph);
+    if (vk_objmv_on && !NGX_FAILED(r)) vk_objmv_view(cb, &t, w, h, ov, ow, oh);   // DKB_OBJMV=3: the vectors shown
     vk_defer_view(iv), vk_defer_view(ov);
     if (NGX_FAILED(r)) {
         char why[64];

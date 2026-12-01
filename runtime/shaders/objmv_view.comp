@@ -1,0 +1,18 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// DKB_OBJMV=3 (runtime/vk_objmv_pass.c vk_objmv_view): the motion vector image the upscaler took, shown in place of
+// the picture. The hue is the direction the pixel came from, the brightness its length: black is no motion, full
+// brightness pc.scale render pixels or more, with a square root in between so that a fraction of a pixel shows.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D mv;
+layout(binding = 1) uniform writeonly image2D dst;   // the game's upscale output, in its own format
+layout(push_constant) uniform P { ivec2 out_size, in_size; float scale; } pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.out_size))) return;
+    vec2 v = texelFetch(mv, p * pc.in_size / pc.out_size, 0).rg;
+    float h = atan(v.y, v.x) / 6.2831853 + 0.5;
+    vec3 rgb = clamp(abs(fract(h + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+    imageStore(dst, p, vec4(rgb * clamp(sqrt(length(v) / pc.scale), 0.0, 1.0), 1.0));
+}

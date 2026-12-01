@@ -3,7 +3,9 @@ uniform bindings (composing OP_CALL callees' merged lists through an L1 dedup ca
 runtime/vk_usnap.c nvn_ubo_list_build sorts (11-bit LSD radix sort / merge sort fallback) and merges them.
 tests/usnap_list.c records through the real recorder and checks leaf recordings, nested OP_CALL trees up to
 CALL_REF_DEPTH, repeated callees, >64 KiB merged callee spans, radix vs merge-sort parity, large spans (>33 bits),
-async clones, list_check, and submission union equivalence. No game or GPU.
+async clones, list_check, and submission union equivalence, and the range flags (RNG_C4, and RNG_OBJ with DKB_OBJMV's
+store on and off). With the store on it also goes through the recorder's scan of the records (DKB_CMD_TRACK_FAST=0)
+and its slow scan (DKB_CMD_REC_FAST=0 too). No game or GPU.
 """
 import argparse
 import os
@@ -50,11 +52,12 @@ def main():
     source = (ROOT / 'runtime' / 'vk_usnap.c').read_text(encoding='utf-8')
     parts = [PRELUDE]
     parts += [line(source, start) for start in ('#define ALIGN ', '#define MAX_RANGE ', '#define CALL_DEPTH ',
-                                                '#define RNG_C4 ', '#define RADIX_BITS ', '#define SEEN_BITS ',
-                                                'static Rng seen[', '#define RNG_LESS', 'MSORT_DEFINE(sort_rng')]
+                                                '#define RNG_C4 ', '#define RNG_OBJ ', '#define RNG_FLAGS ',
+                                                '#define RADIX_BITS ', '#define SEEN_BITS ', 'static Rng seen[',
+                                                'static int obj_mode;', '#define RNG_LESS', 'MSORT_DEFINE(sort_rng')]
     parts += [function(source, start) for start in
-              ('static void *grow(', 'static void add_range(', 'static void col_append(', 'static void collect(',
-               'static int by_lo(', 'static int radix_passes(', 'static size_t rng_merge(',
+              ('static void *grow(', 'static void add_range(', 'static void col_append(', 'static uint64_t obj_flag(',
+               'static void collect(', 'static int by_lo(', 'static int radix_passes(', 'static size_t rng_merge(',
                'size_t nvn_ubo_list_build(', 'static void sort_col(', 'static void list_check(')]
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / 'usnap_list_cut.c').write_text('\n'.join(parts) + '\n', encoding='utf-8')
@@ -64,10 +67,15 @@ def main():
                         '-ffunction-sections', '-fdata-sections', '-I', str(args.out), '-I', str(ROOT / 'runtime'),
                         str(ROOT / 'tests' / 'usnap_list.c'), str(ROOT / 'runtime' / 'nvn_api_cmd.c'),
                         '-Wl,--gc-sections', '-o', str(exe)], check=True, timeout=120)
-        for call_ref in ('0', '1'):   # DKB_CALL_REF off: callees inlined; on: OP_CALL records compose callee lists
-            env = dict(os.environ, USNAP_LIST_CALL_REF=call_ref)
+        # DKB_CALL_REF off: callees inlined; on: OP_CALL records compose callee lists. USNAP_LIST_OBJ: DKB_OBJMV's
+        # store, whose blocks get RNG_OBJ, through the recorder's tracker (the default), its scan of the records and
+        # its slow scan.
+        for call_ref, obj, track, rec_fast in (('0', '0', '1', '1'), ('1', '0', '1', '1'), ('0', '1', '1', '1'),
+                                               ('1', '1', '1', '1'), ('1', '1', '0', '1'), ('1', '1', '0', '0')):
+            env = dict(os.environ, USNAP_LIST_CALL_REF=call_ref, USNAP_LIST_OBJ=obj, DKB_CMD_TRACK_FAST=track,
+                       USNAP_LIST_REC_FAST=rec_fast)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=300, env=env)
-            print(opt, run.stdout.strip(), run.stderr.strip())
+            print(opt, f'track {track} rec_fast {rec_fast}:', run.stdout.strip(), run.stderr.strip())
             if run.returncode:
                 return 1
     return 0

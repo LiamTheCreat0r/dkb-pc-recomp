@@ -37,6 +37,8 @@ typedef struct { uint64_t lo, hi, fence; } Wrote;
 typedef struct { uint64_t lo, hi; } Rng;
 #define ALIGN 256u
 #define RNG_C4 1ull
+#define RNG_OBJ 2ull
+#define RNG_FLAGS (RNG_C4 | RNG_OBJ)
 static struct { Wrote *wr; int nwr, cwr; int fast, opt; Rng *col; int ncol, ccol; uint64_t repeats; int mode, on;
                 uint64_t wr_added, wr_coalesced, fence; } U;
 static void *grow(void *p, int *cap, size_t elem) {
@@ -256,17 +258,17 @@ static int seen_cases(void) {
     return fails;
 }
 
-// Mixed c4/non-c4 arrival orders in add_range (RNG_C4 bit in Rng.lo) and sort_col parity across fast=0/1.
-typedef struct { uint64_t lo, hi, c4; } MergedRng;
+// Mixed flag arrival orders in add_range (RNG_C4 and RNG_OBJ bits in Rng.lo) and sort_col parity across fast=0/1.
+typedef struct { uint64_t lo, hi, flags; } MergedRng;
 static int merge_col(MergedRng *out) {
     int m = 0;
     for (int i = 0; i < U.ncol;) {
-        uint64_t lo = U.col[i].lo & ~RNG_C4, hi = U.col[i].hi, c4 = U.col[i].lo & RNG_C4;
-        for (i++; i < U.ncol && (U.col[i].lo & ~RNG_C4) <= hi; i++) {
-            c4 |= U.col[i].lo & RNG_C4;
+        uint64_t lo = U.col[i].lo & ~RNG_FLAGS, hi = U.col[i].hi, flags = U.col[i].lo & RNG_FLAGS;
+        for (i++; i < U.ncol && (U.col[i].lo & ~RNG_FLAGS) <= hi; i++) {
+            flags |= U.col[i].lo & RNG_FLAGS;
             if (U.col[i].hi > hi) hi = U.col[i].hi;
         }
-        out[m++] = (MergedRng){lo, hi, c4};
+        out[m++] = (MergedRng){lo, hi, flags};
     }
     return m;
 }
@@ -291,7 +293,19 @@ static int c4_seen_cases(void) {
     checks++;
     if (U.ncol != 1 || U.repeats != 2 || (U.col[0].lo & RNG_C4) == 0)
         fails++, printf("FAIL: c4-first case ncol=%d repeats=%llu\n", U.ncol, (unsigned long long)U.repeats);
-    // Randomized streams: merged (lo, hi, c4) under fast=1 must equal fast=0.
+    // Case 3: c4, then the object motion store's flag: appended, and the slot takes both; repeats with either or both,
+    // or none, are skipped.
+    U.ncol = 0, U.repeats = 0;
+    memset(seen, 0, sizeof seen);
+    add_range((Rng){0x400003000ull | RNG_C4, 0x400003100ull});
+    add_range((Rng){0x400003000ull | RNG_OBJ, 0x400003100ull});
+    add_range((Rng){0x400003000ull | RNG_C4 | RNG_OBJ, 0x400003100ull});
+    add_range((Rng){0x400003000ull | RNG_OBJ, 0x400003100ull});
+    add_range((Rng){0x400003000ull, 0x400003100ull});
+    checks++;
+    if (U.ncol != 2 || U.repeats != 3 || (U.col[1].lo & RNG_FLAGS) != RNG_OBJ)
+        fails++, printf("FAIL: c4 then obj case ncol=%d repeats=%llu\n", U.ncol, (unsigned long long)U.repeats);
+    // Randomized streams: merged (lo, hi, flags) under fast=1 must equal fast=0.
     static MergedRng m0[50000], m1[50000];
     for (int round = 0; round < 16; round++) {
         int n = 1 + (int)(rnd() % 20000), pool = 1 + (int)(rnd() % 1500);
@@ -299,8 +313,8 @@ static int c4_seen_cases(void) {
             uint64_t k = rnd() % (uint64_t)pool;
             uint64_t lo = 0x400000000ull + k * ALIGN * (1 + k % 5);
             uint64_t hi = lo + 16 + (rnd() % 3) * 256;
-            uint64_t c4 = (rnd() % 5 == 0) ? RNG_C4 : 0;
-            given[i] = (Rng){lo | c4, hi};
+            uint64_t flags = (rnd() % 5 == 0 ? RNG_C4 : 0) | (rnd() % 4 == 0 ? RNG_OBJ : 0);
+            given[i] = (Rng){lo | flags, hi};
         }
         int nm[2];
         for (int fast = 0; fast < 2; fast++) {
@@ -330,8 +344,8 @@ static int c4_seen_cases(void) {
             uint64_t base = 0x200000000ull + rnd() % 4096 * ALIGN;
             for (int i = 0; i < n; i++) {
                 uint64_t k = i == 0 ? 0 : i == 1 ? spans[s] : rnd() % (spans[s] + 1);
-                uint64_t c4 = (rnd() & 1) ? RNG_C4 : 0;
-                c0[i] = (Rng){(base + k * ALIGN) | c4, base + k * ALIGN + 16 + rnd() % 4096};
+                uint64_t flags = rnd() & RNG_FLAGS;
+                c0[i] = (Rng){(base + k * ALIGN) | flags, base + k * ALIGN + 16 + rnd() % 4096};
             }
             for (int fast = 0; fast < 2; fast++) {
                 U.fast = fast, U.ncol = n;
@@ -343,7 +357,7 @@ static int c4_seen_cases(void) {
             if (memcmp(r[0], r[1], (size_t)n * sizeof *c0))
                 fails++, printf("FAIL: c4 sort_col span %llu: modes differ\n", (unsigned long long)spans[s]);
             for (int i = 1; i < n; i++)
-                if ((r[1][i - 1].lo & ~RNG_C4) > (r[1][i].lo & ~RNG_C4)) {
+                if ((r[1][i - 1].lo & ~RNG_FLAGS) > (r[1][i].lo & ~RNG_FLAGS)) {
                     fails++, printf("FAIL: c4 sort_col span %llu: not sorted\n", (unsigned long long)spans[s]);
                     break;
                 }

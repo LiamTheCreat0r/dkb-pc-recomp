@@ -37,6 +37,7 @@
 #include "vk.h"
 #include "vk_exec.h"
 #include "vk_exec_draw_helper.h"
+#include "vk_objmv.h"
 #include "vk_spec.h"
 #include "platform/platform.h"
 #ifndef VK_EXEC_DRAW_HELPER
@@ -5244,6 +5245,7 @@ static int prepare_draw_impl(VkExec *ex, int prim, int32_t count, int restart) {
     DP_MARK(DP_PIPE);
     if (pending) return 0;   // a background worker is building it: the draw is skipped until it is ready
     if (!p || !info) return warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+    if (vk_objmv_on) vk_objmv_note_info(ex->prog, info);   // DKB_OBJMV: the vertex stage's uniform slots
     if (dc->MR.want) {
         if (sp != &s) s = *sp, sp = &s;
         merge_pick(ex, &s, &p, &info);   // a run of draws that may go as instances (vk_exec_draw_merge)
@@ -6190,10 +6192,21 @@ static void op_draw_impl(VkExec *ex, uint32_t op, const void *payload) {
         break;
     }
     case OP_UPDATE_UB: op_update_ub(ex, payload); break;
-    case OP_DRAW: op_draw(ex, payload); break;
-    case OP_DRAW_IDX: op_draw_idx(ex, payload); break;
+    // DKB_OBJMV (vk_objmv.c) notes the replay thread's own draws here, in order; the draws of sliced passes, which the
+    // helpers' copy records, were noted where vk_exec.c collected them.
+    case OP_DRAW:
+        if (!HELPER_COPY && vk_objmv_on) vk_objmv_draw(ex, op, payload);
+        op_draw(ex, payload);
+        break;
+    case OP_DRAW_IDX:
+        if (!HELPER_COPY && vk_objmv_on) vk_objmv_draw(ex, op, payload);
+        op_draw_idx(ex, payload);
+        break;
     case OP_DISPATCH: op_dispatch(ex, payload); break;
-    case OP_DRAW_IDX_IND: op_draw_idx_ind(ex, payload); break;
+    case OP_DRAW_IDX_IND:
+        if (!HELPER_COPY && vk_objmv_on) vk_objmv_draw(ex, op, payload);
+        op_draw_idx_ind(ex, payload);
+        break;
     case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
     default: rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
     }
@@ -6359,6 +6372,9 @@ int vk_exec_draw_merge(VkExec *ex, const op_hdr *const *ops, int n, int *draws) 
     dc->MR.want = 1, dc->MR.took = 0, dc->MR.n = nd;
     vk_exec_op_draw(ex, OP_DRAW_IDX, d0);
     int took = dc->MR.took;
+    // DKB_OBJMV: op_draw_impl saw the run's first draw; drawn as instances, the others go by it unseen
+    if (!HELPER_COPY && took && vk_objmv_on)
+        vk_objmv_merged(ex, d0, dc->MR.addr[NVN_STAGE_VS], dc->MR.size[NVN_STAGE_VS], nd);
     dc->MR.want = dc->MR.took = 0;
     dc->MR.c4[0].buffer = dc->MR.c4[1].buffer = VK_NULL_HANDLE;
     // Not taken: the rest one by one, here, so that the run is looked at once and not again from each of its draws.

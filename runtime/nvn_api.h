@@ -125,6 +125,19 @@ int nvn_ubo_lists_on(void);
 size_t nvn_ubo_list_build(nvn_range *r, size_t n);
 const nvn_range_list *nvn_handle_ubo_list(uint64_t handle);
 uint64_t nvn_ubo_lists_live(void);                         // lists held by copies and released copies not yet freed
+// DKB_OBJMV's store (vk_objmv.c) reads some of the snapshot's uniform blocks on the CPU, and the snapshot keeps the
+// regions that hold them in cached host memory too (vk_usnap.c cpu_reads 2). The lists and the snapshot's own walk
+// flag the ranges of those bindings (vk_usnap.c RNG_OBJ) while nvn_ubo_obj_on says the store is on: weak 0 in
+// nvn_api_cmd.c, defined by vk_objmv.c from DKB_OBJMV, the same value for the whole run. nvn_ubo_obj_binding is such a
+// binding, by the rules the store reads by: the vertex stage's camera block (c3, 0x980 bytes; vk_objmv.c note,
+// geo_note) or a 256-byte object block in c4 to c17 (objmv_classify). vk_objmv.c's CAM_BLOCK and OBJ_BLOCK change with
+// it.
+int nvn_ubo_obj_on(void);
+static inline int nvn_ubo_obj_binding(int stage, int index, uint64_t size) {
+    if (stage != NVN_SHADER_STAGE_VERTEX) return 0;
+    if (index == 0) return size == 0x980;
+    return index >= 1 && index <= 14 && size == 0x100;
+}
 // MemoryPoolInvalidateMappedRange: the CPU is about to read pool storage the GPU wrote. Weak no-op in nvn_ext.c; a back
 // end that renders into host-side copies defines it and writes them back.
 void nvn_pool_invalidate(const pool_t *p, uint64_t off, uint64_t size);

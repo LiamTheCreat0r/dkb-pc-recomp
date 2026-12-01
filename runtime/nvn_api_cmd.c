@@ -477,6 +477,7 @@ static inline uint32_t page_shard_idx(uintptr_t pg) {
 // ---------- uniform range lists (nvn_api.h nvn_ubo_list_build, vk_usnap.c DKB_USNAP_LIST)
 // Without a back end that builds them (tests, the null back end) a copy has none.
 __attribute__((weak)) int nvn_ubo_lists_on(void) { return 0; }
+__attribute__((weak)) int nvn_ubo_obj_on(void) { return 0; }   // no object motion store: no RNG_OBJ flags
 __attribute__((weak)) size_t nvn_ubo_list_build(nvn_range *r, size_t n) {   // only called once lists are on
     (void)r, (void)n;
     rt_fatal("nvn: uniform range lists are on, but no back end builds them");
@@ -490,7 +491,12 @@ static uint64_t ubo_live;   // lists held by copies, live or released and waitin
 #define UBO_ALIGN 256u
 _Static_assert(UBO_ALIGN == 256u, "rlo >> 8 matches rlo / UBO_ALIGN");
 #define UBO_MAX_RANGE (64u << 10)
-#define UBO_RNG_C4 1ull   // low bit of lo (0 after UBO_ALIGN): matches vk_usnap.c RNG_C4 for VS/FS c4 bindings
+// Flags in the low bits of a range's lo, which UBO_ALIGN leaves 0 in its address: the bits of vk_usnap.c's RNG_C4 and
+// RNG_OBJ, the union over the bindings merged into the range. Every address taken from a flagged lo masks them all.
+#define UBO_RNG_C4 1ull    // a VS/FS c4 binding of at most 256 bytes (vk_usnap.c RNG_C4)
+#define UBO_RNG_OBJ 2ull   // a block the object motion store reads, while it is on (nvn_api.h nvn_ubo_obj_binding)
+#define UBO_RNG_FLAGS (UBO_RNG_C4 | UBO_RNG_OBJ)
+_Static_assert(UBO_RNG_FLAGS < UBO_ALIGN, "the range flags sit below UBO_ALIGN, in bits an aligned address leaves 0");
 #define UBO_SEEN_BITS 8
 #define UBO_SEEN_MIN 16
 
@@ -501,9 +507,30 @@ static inline int ubo_lists_cached(void) {
     return on;
 }
 
+static inline int ubo_obj_cached(void) {
+    static int obj = -1;   // nvn_ubo_obj_on, read once; any recording thread may store it first (the same for the run)
+    int on = __atomic_load_n(&obj, __ATOMIC_RELAXED);
+    if (on < 0) on = nvn_ubo_obj_on() != 0, __atomic_store_n(&obj, on, __ATOMIC_RELAXED);
+    return on;
+}
+
+// The flags of a uniform binding: UBO_RNG_C4 by stage, index and size; UBO_RNG_OBJ only when obj (ubo_obj_cached), so
+// that with the object motion store off no binding pays more than the test of obj. Marked unlikely so that the
+// compiler tests obj first instead of the binding's stage, which would be a branch on the data with the store off.
+static inline uint64_t ubo_bind_flags(int stage, int index, uint64_t size, int obj) {
+    uint64_t f = (index == 1 && (stage == NVN_SHADER_STAGE_VERTEX || stage == NVN_SHADER_STAGE_FRAGMENT) && size <= 256)
+                     ? UBO_RNG_C4
+                     : 0;
+    if (__builtin_expect(obj, 0) && nvn_ubo_obj_binding(stage, index, size)) f |= UBO_RNG_OBJ;
+    return f;
+}
+
 // Incremental per-recording tracker attached to a live REC_MAGIC buffer when DKB_CMD_TRACK_FAST is on. Moves with the
 // command buffer across cmd_reserve reallocations and RECORDING_HANDOVER so its scratch arrays and generation-tagged
 // L1 UBO dedup cache are reused across recordings with zero per-recording allocations or 4 KiB memset clears.
+// ubo_ok: 0 once the recording's list cannot be built; else 1, plus TRACK_UBO_OBJ when its bindings get UBO_RNG_OBJ
+// (ubo_obj_cached), in the byte track_ubo_bind loads anyway.
+#define TRACK_UBO_OBJ 2u
 struct rec_track {
     nvn_range *ubos;
     size_t nubos, cubos;
@@ -541,7 +568,7 @@ static void rec_track_begin(cmd_t *o) {
     tr->flags = 0;
     tr->depth = 0;
     tr->valid = 1;
-    tr->ubo_ok = (uint8_t)ubo_lists_cached();
+    tr->ubo_ok = (uint8_t)(ubo_lists_cached() ? 1u | (ubo_obj_cached() ? TRACK_UBO_OBJ : 0u) : 0u);
     tr->deferred = 0;
     tr->seen_on = 0;
 }
@@ -552,26 +579,30 @@ static inline rec_track *rec_track_of(const cmd_t *o) {
     return (tr && tr->valid) ? tr : NULL;
 }
 
+// A range equal to one already noted adds nothing to the merged list unless it carries a flag that one lacks. Equal to
+// the last range: that range takes the flags in place, and so does the seen table's entry. Equal to the table's entry
+// only: the entry takes them and the range is appended. Either way the merged range ends with every binding's flags.
 static inline void track_ubo_add(rec_track *tr, nvn_range r) {
-    uint64_t rlo = r.lo & ~UBO_RNG_C4;
+    uint64_t rlo = r.lo & ~UBO_RNG_FLAGS;
     if (tr->nubos) {
         nvn_range *prev = &tr->ubos[tr->nubos - 1];
-        if ((prev->lo & ~UBO_RNG_C4) == rlo && prev->hi == r.hi) {
-            if ((prev->lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-            prev->lo |= UBO_RNG_C4;
+        if ((prev->lo & ~UBO_RNG_FLAGS) == rlo && prev->hi == r.hi) {
+            if (!(r.lo & ~prev->lo & UBO_RNG_FLAGS)) return;
+            prev->lo |= r.lo & UBO_RNG_FLAGS;
             if (tr->seen_on) {
                 uint32_t idx = (uint32_t)(((rlo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
-                if (tr->seen_gen[idx] == tr->gen && (tr->seen[idx].lo & ~UBO_RNG_C4) == rlo && tr->seen[idx].hi == r.hi)
-                    tr->seen[idx].lo |= UBO_RNG_C4;
+                if (tr->seen_gen[idx] == tr->gen && (tr->seen[idx].lo & ~UBO_RNG_FLAGS) == rlo &&
+                    tr->seen[idx].hi == r.hi)
+                    tr->seen[idx].lo |= r.lo & UBO_RNG_FLAGS;
             }
             return;
         }
     }
     if (tr->seen_on) {
         uint32_t idx = (uint32_t)(((rlo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
-        if (tr->seen_gen[idx] == tr->gen && (tr->seen[idx].lo & ~UBO_RNG_C4) == rlo && tr->seen[idx].hi == r.hi) {
-            if ((tr->seen[idx].lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-            tr->seen[idx].lo |= UBO_RNG_C4;
+        if (tr->seen_gen[idx] == tr->gen && (tr->seen[idx].lo & ~UBO_RNG_FLAGS) == rlo && tr->seen[idx].hi == r.hi) {
+            if (!(r.lo & ~tr->seen[idx].lo & UBO_RNG_FLAGS)) return;
+            tr->seen[idx].lo |= r.lo & UBO_RNG_FLAGS;
         } else {
             tr->seen_gen[idx] = tr->gen;
             tr->seen[idx] = r;
@@ -584,10 +615,10 @@ static inline void track_ubo_add(rec_track *tr, nvn_range r) {
         uint32_t g = tr->gen;
         for (size_t i = 0; i < tr->nubos; i++) {
             nvn_range e = tr->ubos[i];
-            uint64_t elo = e.lo & ~UBO_RNG_C4;
+            uint64_t elo = e.lo & ~UBO_RNG_FLAGS;
             uint32_t eidx = (uint32_t)(((elo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
-            if (tr->seen_gen[eidx] == g && (tr->seen[eidx].lo & ~UBO_RNG_C4) == elo && tr->seen[eidx].hi == e.hi)
-                tr->seen[eidx].lo |= e.lo & UBO_RNG_C4;
+            if (tr->seen_gen[eidx] == g && (tr->seen[eidx].lo & ~UBO_RNG_FLAGS) == elo && tr->seen[eidx].hi == e.hi)
+                tr->seen[eidx].lo |= e.lo & UBO_RNG_FLAGS;
             else {
                 tr->seen_gen[eidx] = g;
                 tr->seen[eidx] = e;
@@ -595,9 +626,9 @@ static inline void track_ubo_add(rec_track *tr, nvn_range r) {
         }
         tr->seen_on = 1;
         uint32_t idx = (uint32_t)(((rlo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
-        if (tr->seen_gen[idx] == g && (tr->seen[idx].lo & ~UBO_RNG_C4) == rlo && tr->seen[idx].hi == r.hi) {
-            if ((tr->seen[idx].lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-            tr->seen[idx].lo |= UBO_RNG_C4;
+        if (tr->seen_gen[idx] == g && (tr->seen[idx].lo & ~UBO_RNG_FLAGS) == rlo && tr->seen[idx].hi == r.hi) {
+            if (!(r.lo & ~tr->seen[idx].lo & UBO_RNG_FLAGS)) return;
+            tr->seen[idx].lo |= r.lo & UBO_RNG_FLAGS;
         } else {
             tr->seen_gen[idx] = g;
             tr->seen[idx] = r;
@@ -614,12 +645,11 @@ static inline void track_ubo_add(rec_track *tr, nvn_range r) {
 }
 
 static inline void track_ubo_bind(rec_track *tr, int stage, int index, uint64_t addr, uint64_t size) {
-    if (!tr->ubo_ok || !addr || !size) return;
+    unsigned ok = tr->ubo_ok;
+    if (!ok || !addr || !size) return;
     uint64_t sz = size < UBO_MAX_RANGE ? size : UBO_MAX_RANGE;
-    uint64_t c4 = (index == 1 && (stage == NVN_SHADER_STAGE_VERTEX || stage == NVN_SHADER_STAGE_FRAGMENT) && size <= 256)
-                      ? UBO_RNG_C4
-                      : 0;
-    track_ubo_add(tr, (nvn_range){(addr & ~(uint64_t)(UBO_ALIGN - 1)) | c4, addr + sz});
+    uint64_t f = ubo_bind_flags(stage, index, size, (ok & TRACK_UBO_OBJ) != 0);
+    track_ubo_add(tr, (nvn_range){(addr & ~(uint64_t)(UBO_ALIGN - 1)) | f, addr + sz});
 }
 
 static inline void track_callee_add(rec_track *tr, copy_prefix *cp) {
@@ -659,15 +689,16 @@ static inline void track_compose_ubo(rec_track *tr, const copy_prefix *cp) {
 }
 
 // Appends normalized range r to the recording thread's scratch buffer. Small leaf recordings stay under UBO_SEEN_MIN
-// without zeroing the 4 KiB seen cache; once UBO_SEEN_MIN ranges accumulate, seen is initialized lazily from them.
+// without zeroing the 4 KiB seen cache; once UBO_SEEN_MIN ranges accumulate, seen is initialized lazily from them. A
+// range seen holds is skipped unless it carries a flag the entry lacks, which the entry then takes (as track_ubo_add).
 static inline void ubo_buf_add(nvn_range r, nvn_range seen[1 << UBO_SEEN_BITS], int *seen_on,
                                nvn_range **buf, size_t *n, size_t *cap) {
     if (*seen_on) {
-        uint64_t rlo = r.lo & ~UBO_RNG_C4;
+        uint64_t rlo = r.lo & ~UBO_RNG_FLAGS;
         nvn_range *s = &seen[((rlo / UBO_ALIGN) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS)];
-        if ((s->lo & ~UBO_RNG_C4) == rlo && s->hi == r.hi) {
-            if ((s->lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-            s->lo |= UBO_RNG_C4;
+        if ((s->lo & ~UBO_RNG_FLAGS) == rlo && s->hi == r.hi) {
+            if (!(r.lo & ~s->lo & UBO_RNG_FLAGS)) return;
+            s->lo |= r.lo & UBO_RNG_FLAGS;
         } else {
             *s = r;
         }
@@ -675,17 +706,17 @@ static inline void ubo_buf_add(nvn_range r, nvn_range seen[1 << UBO_SEEN_BITS], 
         memset(seen, 0, sizeof(nvn_range) * (1u << UBO_SEEN_BITS));
         for (size_t i = 0; i < *n; i++) {
             nvn_range e = (*buf)[i];
-            uint64_t elo = e.lo & ~UBO_RNG_C4;
+            uint64_t elo = e.lo & ~UBO_RNG_FLAGS;
             nvn_range *s = &seen[((elo / UBO_ALIGN) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS)];
-            if ((s->lo & ~UBO_RNG_C4) == elo && s->hi == e.hi) s->lo |= e.lo & UBO_RNG_C4;
+            if ((s->lo & ~UBO_RNG_FLAGS) == elo && s->hi == e.hi) s->lo |= e.lo & UBO_RNG_FLAGS;
             else *s = e;
         }
         *seen_on = 1;
-        uint64_t rlo = r.lo & ~UBO_RNG_C4;
+        uint64_t rlo = r.lo & ~UBO_RNG_FLAGS;
         nvn_range *s = &seen[((rlo / UBO_ALIGN) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS)];
-        if ((s->lo & ~UBO_RNG_C4) == rlo && s->hi == r.hi) {
-            if ((s->lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-            s->lo |= UBO_RNG_C4;
+        if ((s->lo & ~UBO_RNG_FLAGS) == rlo && s->hi == r.hi) {
+            if (!(r.lo & ~s->lo & UBO_RNG_FLAGS)) return;
+            s->lo |= r.lo & UBO_RNG_FLAGS;
         } else {
             *s = r;
         }
@@ -721,11 +752,11 @@ static __attribute__((noinline)) uint16_t ubo_seen_init_fast(const nvn_range *bu
     }
     for (size_t i = 0; i < n; i++) {
         nvn_range e = buf[i];
-        uint64_t elo = e.lo & ~UBO_RNG_C4;
+        uint64_t elo = e.lo & ~UBO_RNG_FLAGS;
         uint32_t idx = (uint32_t)(((elo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
         if (tl_ubo_gen[idx] == gen) {
             nvn_range *s = &tl_ubo_seen[idx];
-            if ((s->lo & ~UBO_RNG_C4) == elo && s->hi == e.hi) s->lo |= e.lo & UBO_RNG_C4;
+            if ((s->lo & ~UBO_RNG_FLAGS) == elo && s->hi == e.hi) s->lo |= e.lo & UBO_RNG_FLAGS;
             else *s = e;
         } else {
             tl_ubo_gen[idx] = gen;
@@ -738,13 +769,13 @@ static __attribute__((noinline)) uint16_t ubo_seen_init_fast(const nvn_range *bu
 static inline void ubo_buf_add_fast(nvn_range r, uint16_t *seen_gen, nvn_range **buf, size_t *n, size_t *cap) {
     uint16_t gen = *seen_gen;
     if (__builtin_expect(gen != 0, 1)) {
-        uint64_t rlo = r.lo & ~UBO_RNG_C4;
+        uint64_t rlo = r.lo & ~UBO_RNG_FLAGS;
         uint32_t idx = (uint32_t)(((rlo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
         if (tl_ubo_gen[idx] == gen) {
             nvn_range *s = &tl_ubo_seen[idx];
-            if ((s->lo & ~UBO_RNG_C4) == rlo && s->hi == r.hi) {
-                if ((s->lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-                s->lo |= UBO_RNG_C4;
+            if ((s->lo & ~UBO_RNG_FLAGS) == rlo && s->hi == r.hi) {
+                if (!(r.lo & ~s->lo & UBO_RNG_FLAGS)) return;
+                s->lo |= r.lo & UBO_RNG_FLAGS;
             } else {
                 *s = r;
             }
@@ -754,13 +785,13 @@ static inline void ubo_buf_add_fast(nvn_range r, uint16_t *seen_gen, nvn_range *
         }
     } else if (*n >= UBO_SEEN_MIN) {
         gen = *seen_gen = ubo_seen_init_fast(*buf, *n);
-        uint64_t rlo = r.lo & ~UBO_RNG_C4;
+        uint64_t rlo = r.lo & ~UBO_RNG_FLAGS;
         uint32_t idx = (uint32_t)(((rlo >> 8) * 0x9E3779B97F4A7C15ull) >> (64 - UBO_SEEN_BITS));
         if (tl_ubo_gen[idx] == gen) {
             nvn_range *s = &tl_ubo_seen[idx];
-            if ((s->lo & ~UBO_RNG_C4) == rlo && s->hi == r.hi) {
-                if ((s->lo & UBO_RNG_C4) || !(r.lo & UBO_RNG_C4)) return;
-                s->lo |= UBO_RNG_C4;
+            if ((s->lo & ~UBO_RNG_FLAGS) == rlo && s->hi == r.hi) {
+                if (!(r.lo & ~s->lo & UBO_RNG_FLAGS)) return;
+                s->lo |= r.lo & UBO_RNG_FLAGS;
             } else {
                 *s = r;
             }
@@ -805,18 +836,18 @@ static void ubo_list_set_fast(copy_prefix *pf, nvn_range *r, size_t n, int sorte
     } else if (sorted_merged) {
         m = n;
     } else if (n == 1) {
-        m = r[0].hi > (r[0].lo & ~UBO_RNG_C4) ? 1 : 0;
+        m = r[0].hi > (r[0].lo & ~UBO_RNG_FLAGS) ? 1 : 0;
     } else if (n == 2) {
         size_t k = 0;
-        if (r[0].hi > (r[0].lo & ~UBO_RNG_C4)) r[k++] = r[0];
-        if (r[1].hi > (r[1].lo & ~UBO_RNG_C4)) r[k++] = r[1];
+        if (r[0].hi > (r[0].lo & ~UBO_RNG_FLAGS)) r[k++] = r[0];
+        if (r[1].hi > (r[1].lo & ~UBO_RNG_FLAGS)) r[k++] = r[1];
         if (k == 2) {
-            if ((r[0].lo & ~UBO_RNG_C4) > (r[1].lo & ~UBO_RNG_C4)) {
+            if ((r[0].lo & ~UBO_RNG_FLAGS) > (r[1].lo & ~UBO_RNG_FLAGS)) {
                 nvn_range t = r[0];
                 r[0] = r[1], r[1] = t;
             }
-            if ((r[1].lo & ~UBO_RNG_C4) <= r[0].hi) {
-                r[0].lo |= r[1].lo & UBO_RNG_C4;
+            if ((r[1].lo & ~UBO_RNG_FLAGS) <= r[0].hi) {
+                r[0].lo |= r[1].lo & UBO_RNG_FLAGS;
                 if (r[1].hi > r[0].hi) r[0].hi = r[1].hi;
                 k = 1;
             }
@@ -1155,6 +1186,7 @@ static __attribute__((noinline)) uint8_t *take_recording_slow(cmd_t *o, int on) 
     int owned = rec_owned(o);
     rec_track *tr = owned ? ((copy_prefix *)o->seg - 1)->u.track : NULL;
     int ubo_ok = on, seen_on = 0;
+    const int obj = on && ubo_obj_cached();
     size_t nubo = 0;
     const copy_prefix *last_cp = NULL;
     nvn_range seen[1 << UBO_SEEN_BITS];
@@ -1192,12 +1224,8 @@ static __attribute__((noinline)) uint8_t *take_recording_slow(cmd_t *o, int on) 
             memcpy(&b, p + at + sizeof h, sizeof b);
             if (b.addr && b.size) {
                 uint64_t sz = b.size < UBO_MAX_RANGE ? b.size : UBO_MAX_RANGE;
-                uint64_t c4 = (b.index == 1 &&
-                               (b.stage == NVN_SHADER_STAGE_VERTEX || b.stage == NVN_SHADER_STAGE_FRAGMENT) &&
-                               b.size <= 256)
-                                  ? UBO_RNG_C4
-                                  : 0;
-                ubo_buf_add((nvn_range){(b.addr & ~(uint64_t)(UBO_ALIGN - 1)) | c4, b.addr + sz},
+                uint64_t f = ubo_bind_flags(b.stage, b.index, b.size, obj);
+                ubo_buf_add((nvn_range){(b.addr & ~(uint64_t)(UBO_ALIGN - 1)) | f, b.addr + sz},
                             seen, &seen_on, &tl_ubo_buf, &nubo, &tl_ubo_cap);
             }
         }
@@ -1281,6 +1309,7 @@ static uint8_t *take_recording(cmd_t *o) {
     if (!cmd_rec_fast()) return take_recording_slow(o, on);
     const int cref = call_ref();
     int ubo_ok = on, single_callee = 0;
+    const int obj = on && ubo_obj_cached();
     uint16_t seen_gen = 0;
     size_t nubo = 0;
     uint32_t ndef = 0;
@@ -1315,12 +1344,8 @@ static uint8_t *take_recording(cmd_t *o) {
                 if (b.addr && b.size) {
                     single_callee = 0;
                     uint64_t sz = b.size < UBO_MAX_RANGE ? b.size : UBO_MAX_RANGE;
-                    uint64_t c4 = (b.index == 1 &&
-                                   (b.stage == NVN_SHADER_STAGE_VERTEX || b.stage == NVN_SHADER_STAGE_FRAGMENT) &&
-                                   b.size <= 256)
-                                      ? UBO_RNG_C4
-                                      : 0;
-                    ubo_buf_add_fast((nvn_range){(b.addr & ~(uint64_t)(UBO_ALIGN - 1)) | c4, b.addr + sz},
+                    uint64_t f = ubo_bind_flags(b.stage, b.index, b.size, obj);
+                    ubo_buf_add_fast((nvn_range){(b.addr & ~(uint64_t)(UBO_ALIGN - 1)) | f, b.addr + sz},
                                      &seen_gen, &ubo_buf, &nubo, &ubo_cap);
                 }
                 break;

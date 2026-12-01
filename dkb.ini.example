@@ -218,6 +218,12 @@
 # (hdr_native) on its PQ code values. A window smaller than the picture is filtered over the pixels each window pixel
 # covers. Takes effect at once.
 # window_filter = fsr1
+# The objects' own motion in the motion vectors of upscaler = dlss, fsr3 and fsr4, for the rigid meshes and terrain
+# that move by themselves, against their smear (issue #580, docs/dkb-dlss.md; experimental): 0, the default, off; 2 on;
+# 1 keeps the objects' transforms without drawing them, 3 also shows the vectors as colours in place of the picture,
+# 4 is a consistency test, ab is 2 with the pass in the B blocks of DKB_AB only. Skinned characters keep the camera's
+# vectors. Read at start.
+# objmv = 0
 # Bananza only: auto keeps the game's dynamic 3D resolution (usually two thirds of output_res on each side), full draws
 # the 3D scene at output_res (sharper, more GPU cost; no upscaler then, except that on update 3.2.0 upscaler = fsr3,
 # fsr4 or dlss runs at that size as native anti-aliasing, docs/dkb-testing.md), a ratio from 1.0 to 4.0 draws it at
