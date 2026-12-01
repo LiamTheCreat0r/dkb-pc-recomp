@@ -631,7 +631,11 @@ int64_t hos_now_ns(void) { return (int64_t)plat_now_ns(); }
 int hos_sdl_init(uint32_t subsystems) { return SDL_InitSubSystem(subsystems) ? 1 : 0; }
 
 static int hd_is_loaded(void) { return plat_cas32(&hd_loaded, 0, 0); }
-static void hd_attach(SDL_Gamepad *p) { if (hd_is_loaded()) rh_attach(p); }
+static void hd_attach(SDL_Gamepad *p) {
+    // The bridge can claim virtual Pro Controller 2 devices. Our virtual Bluetooth pads
+    // already have an HD rumble transport, even before switch2_owns registers their IDs.
+    if (hd_is_loaded() && !SDL_IsJoystickVirtual(SDL_GetGamepadID(p))) rh_attach(p);
+}
 static void hd_detach(SDL_Gamepad *p) { if (hd_is_loaded()) rh_detach(p); }
 // Under lock: RenHDrum plays this pad's vibration (a DualSense, Switch Pro Controller or Xbox pad it claimed), so none of
 // the paths below may drive it as well.

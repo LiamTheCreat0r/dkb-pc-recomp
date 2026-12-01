@@ -476,14 +476,15 @@ which were done and on what:
 
 [RenHDrum](https://github.com/trzz1214/RenHDrum) plays the game's HD vibration on a DualSense (USB or Bluetooth HD
 haptics), a Switch Pro Controller (HD rumble) and an Xbox pad (four motors). The setup downloads `renhdrum.dll` from the
-RenHDrum v0.5.0 release (pinned by SHA-256, `installer/renhdrum.py`) next to `dkb.exe`, with RenHDrum's license files; a
+[RenHDrum v0.7.0 release](https://github.com/trzz1214/RenHDrum/releases/tag/v0.7.0) next to `dkb.exe` with its license files.
+The installer verifies each file against its pinned SHA-256 (`installer/renhdrum.py`). A
 failed download is a warning and the game runs without it. For a portable copy, download it from that release yourself
 and put it next to `dkb.exe`. The setting is also in F1 > Controls (Detailed haptics). At start-up the log has
-one line, `input: RenHDrum loaded (...)` or `input: RenHDrum not used (<reason>)`.
+the line `input: RenHDrum loaded (...)`, `input: RenHDrum not used (<reason>)` or `input: RenHDrum off (...)`.
 
-- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls): use the library when it is present and its major.minor version
-  matches (0.5). `renhdrum = off`, the default, never loads it: the DLL that setup now downloads must not reach a
-  third-party pad that drops with HD packets unless the player asks for it. A restart applies a change.
+- `renhdrum = auto` (`DKB_RENHDRUM`, or F1 > Controls): use the library when its version is 0.7.0 or newer
+  within ABI major 0. An incompatible DLL falls back to normal rumble. The default is `renhdrum = off` because some
+  third-party pads drop their connection on receiving HD packets. Restart the game to apply a change.
 - With the library loaded, the game's raw vibration values of player 1 go to RenHDrum for the pads it claims, and those
   pads get no vibration from the paths in docs/controls.md. Other pads (player 2, a Switch 2 controller over Bluetooth,
   an unsupported pad) are unchanged. `rumble = 0` or `rumble_strength = 0` silences RenHDrum too; its own settings are in

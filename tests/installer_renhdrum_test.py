@@ -7,6 +7,7 @@ MIT OR Apache-2.0 among them.
 """
 import hashlib
 import http.server
+import re
 import shutil
 import sys
 import tempfile
@@ -82,6 +83,11 @@ class RenhdrumTest(unittest.TestCase):
         self.pins.stop()
         self.assertEqual([name for _, name, _, _ in renhdrum.FILES],
                          ['renhdrum.dll', 'RenHDrum-LICENSE-MIT', 'RenHDrum-LICENSE-APACHE', 'RenHDrum-NOTICE'])
+        header = ROOT / 'runtime/third_party/renhdrum/renhdrum.h'
+        version = re.search(r'^#define RENHDRUM_VERSION (0x[0-9a-fA-F]+)$', header.read_text(encoding='utf-8'), re.MULTILINE)
+        self.assertIsNotNone(version)
+        major, minor, patch = map(int, renhdrum.TAG.removeprefix('v').split('.'))
+        self.assertEqual(int(version[1], 16), major << 16 | minor << 8 | patch)
         for url, _, size, sha in renhdrum.FILES:
             self.assertTrue(url.startswith('https://'))
             self.assertIn(renhdrum.TAG, url)
