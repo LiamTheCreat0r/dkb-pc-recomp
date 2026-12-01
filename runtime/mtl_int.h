@@ -120,6 +120,13 @@ void mtl_residency_add(id<MTLAllocation> a);
 void mtl_residency_remove(id<MTLAllocation> a);
 void mtl_residency_commit(void);
 
+// ---- mtl_menu.m: the menu and performance overlay (ui/menu.cpp) drawn into the drawable by the present
+#define MTL_MENU_SLOTS 3   // mtl_present.m FRAMES: one vertex buffer per allocator slot
+// Lays out this present's overlay for a w x h drawable showing an image_w x image_h picture (scaler as MenuTarget's);
+// 1 when there is something to draw. *shot: the test hook's path for this frame's picture, else NULL.
+int mtl_menu_frame(uint64_t frame, int w, int h, int image_w, int image_h, int scaler, const char **shot);
+void mtl_menu_draw(id<MTL4RenderCommandEncoder> enc, int slot);   // inside the present's pass, after the picture
+
 // ---- mtl_memory.m: NVN pools (GfxBackend.pool_*) and GPU addresses
 typedef struct {
     id<MTLBuffer> buf;

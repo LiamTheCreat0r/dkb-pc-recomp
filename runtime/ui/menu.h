@@ -46,6 +46,9 @@ typedef struct {
     uint32_t width, height;
     int image_w, image_h;                 // the game image this present shows (its crop)
     int scaler;                           // how the last present scaled it to the window: 0 not, 1 bilinear blit, 2 FSR 1, 3 to 5 scaling pass
+    // The Metal back end (mtl_menu.m) leaves the Vulkan handles above NULL and names its device here; it draws the
+    // overlay itself from the draw lists below, and its font texture comes from menu_font_upload.
+    const char *gpu_name;
 } MenuTarget;
 // Lays out this frame's overlay; 1 when there is something to draw. frame: the presented frame (0 unknown). *shot: a
 // path when the test hook wants this frame's swapchain image saved, else NULL. The first open starts ImGui's Vulkan
@@ -54,6 +57,20 @@ int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot);
 // Records the frame menu_overlay_frame laid out into cb, which is inside dynamic rendering on the image.
 void menu_overlay_draw(VkCommandBuffer cb);
 void menu_vk_release(void);               // before the device goes away (vk_present_release)
+
+// ---- the overlay for a back end without ImGui's Vulkan renderer (MenuTarget.instance NULL): this frame's draw data
+// in C. Vertices are ImDrawVert (x, y, u, v as floats, then RGBA8 colour: 20 bytes), indices 16-bit.
+typedef struct {
+    float clip[4];                        // x0, y0, x1, y1 in the window's pixels
+    uint64_t tex;                         // the ImTextureID menu_font_upload returned
+    uint32_t idx_off, vtx_off, count;
+} MenuDrawCmd;
+int menu_draw_lists(float display[4]);    // display: x, y, width, height; returns the number of lists
+const void *menu_draw_list(int list, uint32_t *nvtx, const uint16_t **idx, uint32_t *nidx);
+int menu_draw_cmds(int list, MenuDrawCmd *out, int cap);   // the list's draw commands, up to cap; returns how many
+void menu_overlay_drawn(uint64_t t0);     // the draw lists were recorded, starting at plat_now_ns() t0 (the cost log)
+// Set by that back end: makes a texture of the font atlas (RGBA8, w x h) and returns its ImTextureID, 0 on failure.
+extern uint64_t (*menu_font_upload)(const uint8_t *rgba, int w, int h);
 // The check the font atlas runs on a system font, on the embedded font and damaged copies of it: 1 when it takes the
 // whole font and refuses a cut-off one, one without a character map and one with an unknown tag (--probe-window).
 int menu_font_check(void);

@@ -18,6 +18,7 @@
 #import <Foundation/Foundation.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gfx.h"
@@ -25,6 +26,7 @@
 #include "host.h"
 #include "mtl.h"
 #include "mtl_int.h"
+#include "nvn_api.h"   // gfx_counters
 #include "platform/platform.h"
 
 #define FRAMES 3   // command allocators and buffers in flight; frame k reuses the slot of frame k - FRAMES
@@ -289,6 +291,7 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
     id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     // after every earlier submission of the queue, the game's frame among them
     [enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+    int iw = 0, ih = 0, scaled = 0;   // the picture's size and whether the window scales it, for the menu's rows
     if (src && blit_init()) {
         int cw = (int)src.width, ch = (int)src.height, cx = 0, cy = 0;
         if (crop && crop[2] > 0 && crop[3] > 0) {
@@ -299,6 +302,7 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
         }
         int to[4];
         gfx_fit_rect(cw, ch, (int)dr.texture.width, (int)dr.texture.height, to);
+        iw = cw, ih = ch, scaled = to[2] != cw || to[3] != ch;
         float *r = (float *)g_prect.contents + 4 * slot;
         r[0] = (float)cx / (float)src.width, r[1] = (float)cy / (float)src.height;
         r[2] = (float)cw / (float)src.width, r[3] = (float)ch / (float)src.height;
@@ -310,13 +314,43 @@ static void present_frame(id<MTLTexture> src, const int *crop) {
         [enc setArgumentTable:g_ptab atStages:MTLRenderStageVertex | MTLRenderStageFragment];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
+    // the menu and the performance overlay (mtl_menu.m), over the picture
+    const char *shot = NULL;
+    int w = (int)dr.texture.width, h = (int)dr.texture.height;
+    if (mtl_menu_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), w, h, iw, ih, scaled, &shot))
+        mtl_menu_draw(enc, slot);
     [enc endEncoding];
+    // the menu test hook's picture of this frame (DKB_MENU_TEST): the drawable read back, written once the GPU is done
+    id<MTLBuffer> shot_buf = nil;
+    if (shot) {
+        shot_buf = [g_dev newBufferWithLength:(NSUInteger)w * h * 4 options:MTLResourceStorageModeShared];
+        if (shot_buf) {
+            mtl_residency_add(shot_buf);
+            id<MTL4ComputeCommandEncoder> c = [cb computeCommandEncoder];
+            [c barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
+            [c copyFromTexture:dr.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1) toBuffer:shot_buf destinationOffset:0
+               destinationBytesPerRow:(NSUInteger)w * 4 destinationBytesPerImage:(NSUInteger)w * h * 4];
+            [c endEncoding];
+        }
+    }
     [cb endCommandBuffer];
     mtl_residency_commit();
     id<MTL4CommandBuffer> list[] = {cb};
     MTL4CommitOptions *opts = [MTL4CommitOptions new];
     uint64_t n = next;
+    char *shot_path = shot_buf ? strdup(shot) : NULL;
     [opts addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        if (shot_path) {   // BGRA to RGBA
+            uint8_t *px = shot_buf.contents;
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+                uint8_t t = px[4 * i];
+                px[4 * i] = px[4 * i + 2], px[4 * i + 2] = t, px[4 * i + 3] = 255;
+            }
+            rt_write_png(shot_path, px, (uint32_t)w, (uint32_t)h);
+            mtl_residency_remove(shot_buf);
+            free(shot_path);
+        }
         if (f.error) {
             static int errs;
             if (errs++ < 8) rt_log("mtl: present %llu failed on the GPU: %s", (unsigned long long)n, f.error.localizedDescription.UTF8String);
