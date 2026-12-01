@@ -25,7 +25,8 @@ FIXTURE = r'''
 
 #define GEN_PAGE_SHIFT 12
 static int shadow_on = 1, nspend, cspend, spend_merged;
-static uint64_t s_syncs_done, s_wb_bytes, wb_seals, wb_skipped;
+static uint64_t s_syncs_done, s_wb_bytes, s_wb_same, wb_seals, wb_skipped, stamps;
+static volatile int64_t s_wb_ticks;
 static SRange *spend;
 static pidx pool_index;
 static PlatMutex pool_lock, shadow_lock, gen_lock, wb_lock;
@@ -39,7 +40,10 @@ static void pool_lock_shared(void) {}
 void plat_mutex_unlock_shared(PlatMutex *m) { (void)m; }
 void mem_thaw(uint64_t a, uint64_t n) { (void)a; (void)n; }
 void plat_mem_prewrite(uint64_t a, uint64_t n) { (void)a; (void)n; }
-static void stamp_page(uint64_t a, uint32_t g) { (void)a; (void)g; }
+static void stamp_page(uint64_t a, uint32_t g) { (void)a; (void)g; stamps++; }
+static uint64_t qpc(void) { return 0; }
+int rt_knob(const char *name, const char *def) { (void)name; (void)def; return 1; }
+int rt_ab(void) { return 0; }
 static void cpu_written_set_page(uint64_t a) { (void)a; }
 
 // The fixture exercises copy-back at the fence with shadow storage on and lazy write-back off.
@@ -88,6 +92,19 @@ static int check_case(const char *label, size_t a_end, size_t b_start, size_t b_
     if (wb_seals || wb_skipped) abort();
     if (nspend != 1 || spend[0].lo != base + PAGE * 3 || s_wb_bytes != 4 * WRITE) abort();
     nspend = 0;
+    // The same writes again: guest memory now holds the shadow's bytes, so nothing is copied or stamped.
+    pidx_insert(&pool_index, &(pidx_ent){.lo = a.lo, .hi = a.lo + a.size, .buf = &a, .key = &a});
+    pidx_insert(&pool_index, &(pidx_ent){.lo = b.lo, .hi = b.lo + b.size, .buf = &b, .key = &b});
+    for (size_t i = 0; i < sizeof writes / sizeof *writes; i++) vk_mem_gpu_pending(writes[i].addr, writes[i].size);
+    s_wb_bytes = s_wb_same = stamps = 0;
+    vk_gpu_written_many(writes, sizeof writes / sizeof *writes);
+    pidx_remove(&pool_index, &a, NULL);
+    pidx_remove(&pool_index, &b, NULL);
+    if (s_wb_bytes || s_wb_same != 4 * WRITE || stamps || nspend) {
+        fprintf(stderr, "%s: unchanged write-back copied %llu bytes, stamped %llu pages\n", label,
+                (unsigned long long)s_wb_bytes, (unsigned long long)stamps);
+        return 1;
+    }
     for (size_t i = 0; i < sizeof guest; i++) {
         uint8_t expected = 0xcc;
         for (size_t j = 0; j < sizeof writes / sizeof *writes; j++)

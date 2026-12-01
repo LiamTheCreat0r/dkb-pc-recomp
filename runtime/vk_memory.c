@@ -1766,6 +1766,10 @@ static int nsblocked;
 static int spend_merged;
 static int64_t s_live_n, s_live_bytes;            // shadow_lock
 static uint64_t s_syncs, s_copied, s_queries, s_untracked, s_wb_bytes, s_ticks;   // shadow_lock: since the last log
+// shadow_lock: since the last log, the bytes shadow_put compared and its time; the write-back's bytes left out because
+// guest memory already held them (vk_gpu_written_many). s_wb_ticks: that function's time (atomic).
+static uint64_t s_cmp_bytes, s_put_ticks, s_wb_same;
+static volatile int64_t s_wb_ticks;
 
 // The first copy of a pool into its shadow. Its time is page faults on the new buffer's mapping more than memory speed
 // (16 MiB took 27 ms and 693 MiB 245 ms on an RX 7900 XTX with Mesa 26.2), and the game's threads wait for it at a
@@ -1935,9 +1939,12 @@ static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
     static int cmp = -1;
     if (cmp < 0) cmp = rt_knob("SHADOW_CMP", "1");
     uint8_t *d = r->smap + (a - r->import_lo);
+    uint64_t t0 = qpc();
+    s_cmp_bytes += b - a;
     if (!RT_KNOB_ON(cmp)) {
         memcpy(d, (const void *)(uintptr_t)a, b - a);
         s_copied += b - a;
+        s_put_ticks += qpc() - t0;
         return;
     }
     for (uint64_t x = a; x < b;) {
@@ -1948,6 +1955,7 @@ static void shadow_put(PoolRec *r, uint64_t a, uint64_t b) {
         }
         x = e;
     }
+    s_put_ticks += qpc() - t0;
 }
 
 // shadow_lock held: copy guest [a, b) except for bytes a submitted part's pending GPU write will replace at its fence.
@@ -2336,6 +2344,10 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
         for (int i = 0; i < n; i++) vk_gpu_written_into(in[i].addr, in[i].size & ~VK_WB_LAZY, in[i].buf);
         return;
     }
+    static int same_mode = -1;
+    if (same_mode < 0) same_mode = rt_knob("WB_SAME", "1");
+    int same = RT_KNOB_ON(same_mode);
+    uint64_t t_start = qpc();
     int lazy = wb_lazy_on();
     uint64_t (*w)[3] = malloc((size_t)n * sizeof *w);   // {lo, hi, lazy}
     uint8_t *gone = calloc((size_t)n, 1);
@@ -2373,6 +2385,7 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
         if (!w[i][2]) {
             if (ncp == ccp) grow((void **)&cp, &ccp, sizeof *cp);
             cp[ncp++] = (WbCopy){a, b, src};
+            w[i][2] = 3;   // every byte in cp: stamped below by the pages its copies changed
             continue;
         }
         // (a range over more than two regions is not kept: it has no single pair of counts)
@@ -2445,6 +2458,33 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
         }
         plat_mutex_unlock(&wb_lock);
     }
+    // Most of what a frame writes back is bytes guest memory already holds: a shader's storage write is noted over its
+    // whole binding (vk_mem_gpu_pending), and the game's compute passes rewrite the same values in most of it every
+    // frame (about 20 MiB a frame on the island of #591, where the differential mirror write-back without the shadow
+    // storage copies under 1 MiB). Copied anyway, those pages came back as written: the stamps below and the write
+    // watch's report of the copy made the next shadow sync compare all of them again (shadow_put) and the VRAM mirrors
+    // upload them again, about 21 MiB a frame. So each page of a copy is compared first and only the pages that differ
+    // are thawed, copied and stamped. A page that matches is left alone: guest memory does not change, and a CPU write
+    // to it at any time is the write watch's to report, as without this. DKB_WB_SAME=0 copies every byte as before.
+    WbCopy *chg = NULL;
+    int nchg = 0, cchg = 0;
+    if (same) {
+        for (int i = 0; i < ncp; i++)
+            for (uint64_t x = cp[i].lo; x < cp[i].hi;) {
+                uint64_t e = (x | 0xfff) + 1 < cp[i].hi ? (x | 0xfff) + 1 : cp[i].hi;
+                const uint8_t *src = cp[i].src + (x - cp[i].lo);
+                if (!memcmp((const void *)(uintptr_t)x, src, (size_t)(e - x))) s_wb_same += e - x;
+                else {
+                    if (nchg == cchg) grow((void **)&chg, &cchg, sizeof *chg);
+                    chg[nchg++] = (WbCopy){x, e, src};
+                }
+                x = e;
+            }
+        free(cp);
+        cp = chg, ncp = nchg;
+        // By page within each range, and ranges overlap (bindings nest): sorted again for the thaw runs below.
+        qsort(cp, (size_t)ncp, sizeof *cp, wb_cmp);
+    }
     // The copies: neighbours and pieces on one page become one thaw and one prewrite. A sealed page among them (a
     // piece that is not lazy on a page another range sealed) is opened by mem_thaw's hook.
     for (int i = 0; i < ncp;) {
@@ -2486,7 +2526,7 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
     // it, and that read copied everything owed to it back at once: where the same buffers are rewritten every frame,
     // the lazy write-back then copied as much as the copy at the fence, by faults.
     for (int i = 0; i < m; i++) {
-        if (nvn_gpu_only(w[i][0]) || w[i][2] == 2) continue;
+        if (nvn_gpu_only(w[i][0]) || w[i][2] == 2 || (same && w[i][2] == 3)) continue;
         for (uint64_t a = w[i][0] & ~0xfffull, hi = (w[i][1] + 0xfff) & ~0xfffull; a < hi;
              a += 1ull << GEN_PAGE_SHIFT) {
             if (nowed && bsearch(&a, owed, (size_t)nowed, sizeof *owed, u64_cmp)) continue;
@@ -2494,12 +2534,20 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
             cpu_written_set_page(a);
         }
     }
+    // With the compare, the ranges wholly in cp are stamped by the pages it copied (chg).
+    for (int i = 0; same && i < nchg; i++) {
+        uint64_t a = chg[i].lo & ~0xfffull;
+        if (nvn_gpu_only(a) || (nowed && bsearch(&a, owed, (size_t)nowed, sizeof *owed, u64_cmp))) continue;
+        stamp_page(a, g);
+        cpu_written_set_page(a);
+    }
     plat_mutex_unlock(&gen_lock);
     free(seal);
     free(owed);
     free(cp);
     free(gone);
     free(w);
+    __atomic_add_fetch(&s_wb_ticks, (int64_t)(qpc() - t_start), __ATOMIC_RELAXED);
 }
 
 // As vk_gpu_written, for a write the GPU made into buffer buf. When buf is the VRAM mirror of the pool holding the range,
@@ -2548,11 +2596,14 @@ static void shadow_log(uint64_t frame) {
     if (!shadow_on) return;
     plat_mutex_lock(&shadow_lock);
     rt_log("mem: shadow at frame %llu: %lld pools %.1f MiB; since the last: %llu pool syncs, %llu queries, %.1f MiB "
-           "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending",
+           "copied in (%llu untracked), %.1f MiB written back, %.2f ms, %d GPU writes pending; %.1f MiB compared in "
+           "%.2f ms, write-back %.2f ms, %.1f MiB already in guest memory",
            (unsigned long long)frame, (long long)s_live_n, s_live_bytes / 1048576.0, (unsigned long long)s_syncs,
            (unsigned long long)s_queries, s_copied / 1048576.0, (unsigned long long)s_untracked, s_wb_bytes / 1048576.0,
-           qpc_ms(s_ticks), nspend);
+           qpc_ms(s_ticks), nspend, s_cmp_bytes / 1048576.0, qpc_ms(s_put_ticks),
+           qpc_ms((uint64_t)__atomic_exchange_n(&s_wb_ticks, 0, __ATOMIC_RELAXED)), s_wb_same / 1048576.0);
     s_syncs = s_queries = s_copied = s_untracked = s_wb_bytes = s_ticks = 0;
+    s_cmp_bytes = s_put_ticks = s_wb_same = 0;
     plat_mutex_unlock(&shadow_lock);
     if (wb_on > 0) {
         plat_mutex_lock(&wb_lock);
