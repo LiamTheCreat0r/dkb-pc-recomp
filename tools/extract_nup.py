@@ -27,7 +27,8 @@ The base, the update and the add-on content may be separate files: give them all
 and the packages of every file are used as if one container held them (Combined). The files must belong together: one
 base, an update and add-on content of that program, no package twice.
 
-A .nx archive (NXFormat) is read the same way: every snapshot of its first application is a package, see extract_nx.py.
+A .nx archive (NXFormat) presents each snapshot of its first application as a package. When --select latest chooses
+an NX update, the ExeFS and RomFS both come from that snapshot alone (see extract_nx.py).
 
 zstd comes from `compression.zstd` (Python 3.14), the `zstandard` module, or a `zstd` program on PATH, in that order.
 Everything else is the standard library.
@@ -67,10 +68,11 @@ class NupError(Exception):
 
 
 class Package:
-    def __init__(self, index, rec):
+    def __init__(self, index, rec, *, complete_snapshot=False):
         (self.title_id, self.root_dir, self.exefs_dir, self.romfs_dir, self.version, self.kind, self.flags,
          _, _, self.meta_offset, self.meta_size) = rec
         self.index = index
+        self.complete_snapshot = complete_snapshot
         self.title = ''
         self.display_version = ''
 
@@ -475,19 +477,23 @@ def merged_entries(nup, packages, which):
 
 
 def install_plan(nup, select='latest'):
-    """The packages whose trees make the program, as Eglantine's AppLoader_NUP picks them: a dict with 'exefs' (the
-    package whose ExeFS is used whole), 'romfs' (the packages whose RomFS trees are laid over each other, base first)
-    and 'update' (the update package taken, or None). select is 'latest' or 'base'."""
+    """The program trees for 'latest' or 'base': the package supplying the whole ExeFS, the RomFS packages in
+    overlay order, and the selected update. NUP follows Eglantine's AppLoader_NUP; NX selects a complete snapshot."""
     if select not in ('latest', 'base'):
         raise NupError(f'--select takes latest or base, not {select!r}')
     base = next((p for p in nup.packages if p.kind == 0), None)
     updates = [p for p in nup.packages if p.kind == 1]
     update = max(updates, key=lambda p: p.version) if updates and select == 'latest' else None
+    if update is not None and update.complete_snapshot:
+        # NXFormat section 8: files absent from the selected snapshot have been deleted, even across archives.
+        if update.exefs_dir == NO_DIR:
+            raise NupError('the selected NX update snapshot has no ExeFS (see --list)')
+        base = None
     if base is not None and base.exefs_dir != NO_DIR:
         exefs = update if update is not None and update.exefs_dir != NO_DIR else base
         romfs = [p for p in (base, update) if p is not None and p.romfs_dir != NO_DIR]
     elif update is not None and update.exefs_dir != NO_DIR:
-        exefs, romfs = update, [update] if update.romfs_dir != NO_DIR else []   # a standalone update
+        exefs, romfs = update, [update] if update.romfs_dir != NO_DIR else []
     else:
         raise NupError('no base package with an ExeFS in the container' if select == 'base' else
                        'no package with an ExeFS in the container (see --list)')
@@ -646,8 +652,8 @@ def main(argv=None):
                     help='after the chosen package, extract the newest update package over it')
     ap.add_argument('--only', choices=('exefs', 'romfs'), help='extract just one of the two folders')
     ap.add_argument('--select', choices=('latest', 'base'),
-                    help="what Eglantine runs: latest (the newest update's ExeFS, base RomFS with the update's laid "
-                         "over it) or base; replaces --package and --overlay-update")
+                    help='use the newest update or the base alone; an NX update supplies both trees, a NUP update '
+                         'overlays the base RomFS; replaces --package and --overlay-update')
     ap.add_argument('--pack', action='store_true',
                     help='write the RomFS as <out>\\romfs\\romfs.bin and index.json (tools/dkb_pack_romfs.py layout) '
                          'instead of loose files')

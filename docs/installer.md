@@ -49,8 +49,8 @@ read from the `exefs/` and `romfs/` folders of the snapshot's tree. The file is 
 choices, checks, output folders and `--nup-package` behave as in the `.nup` section above. Blocks are RAW or zstd (the
 same `dkb.nup_zstd` rule); there is no encryption. The header CRC-32C and the catalog, manifest and block-index SHA-256
 are checked at open and each file's SHA-256 when it is read; the per-16-KiB block CRCs are not. Source resources of
-NX 0.3 are ignored. An update snapshot is a complete tree, so laying it over the base also keeps files the update
-deleted, as for a `.nup`.
+NX 0.3 are ignored. An NX update supplies the complete ExeFS and RomFS for its version. Files deleted from that version
+stay absent. The format of the selected update determines this behavior when the base and update are separate files.
 
 Run from this checkout with Python 3.12 or later, with the generator's dependencies (`tools/requirements.txt`). The
 window also needs tkinter. The source checkout must contain the full runtime; the older TotK prebuilt runtime

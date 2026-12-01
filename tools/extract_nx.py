@@ -9,8 +9,7 @@ the manifest and the block index, and (unless --no-verify) the SHA-256 of every 
 per-16-KiB CRC-32C slices, which the file SHA-256 covers. NX 0.3 source resources are ignored. Blocks are RAW or zstd,
 as in the specification; there is no encryption.
 
-A snapshot is a complete tree, so an update's RomFS already holds every file; laying it over the base (as for a .nup)
-gives the same files plus any the update deleted.
+A snapshot is a complete tree. An update supplies the whole selected ExeFS and RomFS (NXFormat SPEC.md, section 8).
 """
 import hashlib
 import struct
@@ -171,7 +170,7 @@ class Nx:
                 title = struct.unpack_from('<Q', content_id)[0]
             pkg = self.package_type(len(self.packages), (title, root, self._child(root, 'exefs'),
                                                         self._child(root, 'romfs'), version, SNAP_KINDS[kind],
-                                                        1 if kind == 3 else 0, 0, 0, 0, 0))
+                                                        1 if kind == 3 else 0, 0, 0, 0, 0), complete_snapshot=True)
             if ver_off != 0xFFFFFFFF:
                 pkg.display_version = pool[ver_off:ver_off + ver_len].decode('utf-8', 'replace')
             self.packages.append(pkg)
