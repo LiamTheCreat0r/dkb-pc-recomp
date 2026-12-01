@@ -1535,6 +1535,29 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
     def test_changed_dlc_in_combined_nup_invalidates_data_checkpoint(self):
         self.check_nup_dlc_change(split=False)
 
+    def test_zstd_preflight_follows_the_selected_addon_files(self):
+        base = self.write_nup()
+        addon = base.with_name('addon.nup')
+        title = self.TITLE + 0x1001
+        compressed = (2, title, 1, {'romfs': {'bonus.z': b'bonus'}})
+        # A complete zstd frame containing one raw block, even when the test Python has no encoder.
+        frame = bytes.fromhex('28 b5 2f fd 20 05 29 00 00') + b'bonus'
+        with patch('nup_extract_check.zstd_compress', return_value=frame), \
+                patch.object(b.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as probe:
+            addon.write_bytes(build_nup([compressed], use_zstd=True))
+            with self.assertRaises(b.InstallError) as error:
+                b.nup_source(self.layout, [base, addon], 'latest')
+            self.assertEqual(error.exception.id, 'dkb.nup_zstd')
+            self.assertEqual(probe.call_args.args[0], [str(self.layout.python), str(self.layout.tools / 'extract_nup.py'),
+                                                      '--check-zstd'])
+
+            # A newer raw add-on supersedes the compressed one. Its dotfile is also excluded from the packed image.
+            newer = (2, title, 2, {'romfs': {'bonus.bin': b'raw', '.listing.z': b'bonus'}})
+            addon.write_bytes(build_nup([compressed, newer], use_zstd=True))
+            probe.reset_mock()
+            b.nup_source(self.layout, [base, addon], 'latest')
+            probe.assert_not_called()
+
     def test_removed_recorded_nup_updates_from_installed_game_data(self):
         path = self.write_nup()
         self.assertEqual(self.run_install()[0], 0)
