@@ -91,7 +91,7 @@ static void configured(const char *text, unsigned w, unsigned h, int enabled) {
     memcpy(&got_h, test_page + 0x104, 4);
     memcpy(&aspect, test_page + 0x108, 4);
     memcpy(&factor, test_page + 0x10c, 4);
-    CHECK(switched == 1 && page_reads == 1);
+    CHECK(switched == 1 && page_reads == 2);   // the Vert+ slot is registered whenever the dkbtall set exists
     CHECK(got_w == w && got_h == h);
     unsigned output[2];
     CHECK(dkb_wide_output(output) == (w * 9 > h * 16));
@@ -106,9 +106,9 @@ static void configured(const char *text, unsigned w, unsigned h, int enabled) {
     CHECK(fabs((double)w / (1280.0 * hud_x) - (double)h / (720.0 * hud_y)) < 0.000002);
     CHECK(hud_x >= 1.0f && hud_y >= 1.0f && (hud_x == 1.0f || hud_y == 1.0f));
     if (w * 9 >= h * 16) CHECK(hud_y == 1.0f && hud_x == factor);   // 16:9 and wider: what the sites read before
-    // Vert+ only for a taller display: the set on and its host slot registered.
+    // Vert+ only for a taller display: the set on.
     int tall = w * 9 < h * 16;
-    CHECK(tall_switched == tall && host_registered == tall);
+    CHECK(tall_switched == tall && host_registered == 1);   // registered in any case: DKB_FOV uses it too
     if (tall) {
         Cpu c = {0};
         float fovy = 0.6f, got;
@@ -134,7 +134,7 @@ static void valid(const char *text, unsigned w, unsigned h) { configured(text, w
 static void rejected(const char *text) {
     reset(text);
     dkb_wide_init();
-    CHECK(switched == 0 && page_reads == 0 && tall_switched == 0);
+    CHECK(switched == 0 && page_reads == 1 && tall_switched == 0);
     unsigned output[2];
     CHECK(dkb_wide_output(output) == 0);
     CHECK(output[0] == 2880 && output[1] == 1620);
@@ -322,13 +322,31 @@ int main(void) {
     reset("3440x1440");
     setting = 0;
     dkb_wide_init();
-    CHECK(switched == 0 && page_reads == 0);
+    CHECK(switched == 0 && page_reads == 1);
     CHECK(dkb_wide_output(NULL) == 0);
     reset("3440x1440");
     set_index = -1;
     dkb_wide_init();
-    CHECK(switched == 1 && page_reads == 0);
+    CHECK(switched == 1 && page_reads == 1);
     CHECK(dkb_wide_output(NULL) == 0);
+    reset("1920x1080");
+    dkb_wide_init();
+    CHECK(tall_switched == 0);
+    CHECK(dkb_wide_fov(130) == 1 && tall_switched == 1);
+    {   // DKB_FOV 130 on a 16:9 display: tan(fovy / 2) times 1.3
+        Cpu c = {0};
+        float fovy = 0.6f, got;
+        uint32_t bits;
+        memcpy(&bits, &fovy, 4);
+        c.v[10] = bits;
+        vert_plus(&c);
+        bits = (uint32_t)c.v[10];
+        memcpy(&got, &bits, 4);
+        CHECK(fabs(tan(0.5 * got) - tan(0.3) * 1.3) < 0.00001);
+    }
+    CHECK(dkb_wide_fov(100) == 1 && tall_switched == 0);
+    tall_index = -1;
+    CHECK(dkb_wide_fov(130) == 0);
     printf("dkb_wide: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

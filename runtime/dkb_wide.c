@@ -104,20 +104,38 @@ static int dkb_output_size(unsigned *width, unsigned *height) {
            *width * 10 >= *height * 16 && (allow_wide || *width * 9 <= *height * 16);
 }
 
-// Vert+ for a display taller than 16:9 (recomp/patches-dkb*.txt, set dkbtall: a BL to patch page +0x270 after the fmul
-// that turns the camera's vertical field of view into radians, s10, in its projection update and reset). The dkbwide
-// setter gives the camera aspect x (aspect / 16:9) (page +0x10c, under 1 here), which alone would keep the vertical view
-// and narrow the horizontal one. Dividing tan(fovy / 2) by the same factor keeps the horizontal view of 16:9 and shows
-// more above and below. Everything the projection derives (sine, cosine, tangent, frustum) is computed from s10 after
-// the call.
+// Vert+ for a display taller than 16:9 and the field of view (recomp/patches-dkb*.txt, set dkbtall: a BL to patch page
+// +0x270 after the fmul that turns the camera's vertical field of view into radians, s10, in its projection update and
+// reset). The dkbwide setter gives the camera aspect x (aspect / 16:9) (page +0x10c, under 1 here), which alone would
+// keep the vertical view and narrow the horizontal one. Dividing tan(fovy / 2) by the same factor keeps the horizontal
+// view of 16:9 and shows more above and below. DKB_FOV then multiplies tan(fovy / 2) by its factor (page +0x128, set by
+// dkb_wide_fov), so both angles widen together. Everything the projection derives (sine, cosine, tangent, frustum) is
+// computed from s10 after the call.
 static void vert_plus(Cpu *c) {
-    float fovy, factor;
+    float fovy, factor, fov;
     uint32_t bits = (uint32_t)c->v[10];
     memcpy(&fovy, &bits, 4);
     memcpy(&factor, (uint8_t *)rt_patch_page() + 0x10c, 4);
-    if (factor > 0 && factor < 1 && fovy > 0 && fovy < 3.1f) fovy = 2.0f * atanf(tanf(0.5f * fovy) / factor);
+    memcpy(&fov, (uint8_t *)rt_patch_page() + 0x128, 4);
+    if (!(fovy > 0 && fovy < 3.1f)) return;
+    float t = tanf(0.5f * fovy);
+    if (tall_ui && factor > 0 && factor < 1) t /= factor;
+    if (fov >= 0.5f && fov <= 2.0f) t *= fov;
+    fovy = 2.0f * atanf(t);
     memcpy(&bits, &fovy, 4);
     c->v[10] = bits;   // a scalar write clears the rest of the vector register, as the fmul does
+}
+
+// DKB_FOV for Bananza (resolution.c res_fov_live): pct of the game's own view, 70 to 140. The dkbtall sites run while
+// a taller display or a field of view other than 100 needs them. Returns 0 when the build has no such set.
+int dkb_wide_fov(int pct) {
+    int set = rt_patch_set("dkbtall");
+    if (set < 0) return 0;
+    uint8_t *page = rt_patch_page();
+    float k = pct / 100.0f;
+    memcpy(page + 0x128, &k, 4);   // before the switch: a site that sees it on reads k
+    rt_patch_switch(set, tall_ui || pct != 100);
+    return 1;
 }
 
 // What the render-target pool adds to the stock 200 MiB at the configured output and scene_res, in KiB: GSys grows by
@@ -231,7 +249,10 @@ void dkb_wide_init(void) {
     wide_output[0] = 2880;
     wide_output[1] = 1620;
     int scene_set = rt_patch_set("dkbscene"), scale_set = rt_patch_set("render3d"), tall_set = rt_patch_set("dkbtall");
-    if (tall_set >= 0) rt_patch_switch(tall_set, 0);     // on only for a display taller than 16:9, below
+    if (tall_set >= 0) {   // on only for a display taller than 16:9 (below) or a field of view other than 100
+        rt_patch_switch(tall_set, 0);
+        rt_register_host((uint64_t)(uintptr_t)rt_patch_page() + 0x270, vert_plus);
+    }
     if (scene_set >= 0) rt_patch_switch(scene_set, 0);   // on only once dkb_wide_scene has written the ratio
     if (scale_set >= 0) rt_patch_switch(scale_set, 0);   // and the 3.2.0 image scale
     int set = rt_patch_set("dkbwide");
@@ -272,7 +293,6 @@ void dkb_wide_init(void) {
     memcpy(page + 0x11c, &hud_y, 4);
     int tall = factor < 1;
     if (tall && tall_set >= 0) {
-        rt_register_host((uint64_t)(uintptr_t)page + 0x270, vert_plus);
         rt_patch_switch(tall_set, 1);
         tall_ui = 1;
     } else if (tall) {

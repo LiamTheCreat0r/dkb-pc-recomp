@@ -858,7 +858,7 @@ static void rows_render_options(const MenuTarget &target) {
         static const UiTextId lines[] = {UI_MENU_CRT_LINES_240, UI_MENU_CRT_LINES_480, UI_MENU_CRT_LINES_720};
         opt_choice("DKB_CRT_LINES", UI_MENU_CRT_LINES, lines, 3, UI_MENU_CRT_LINES_DESC);
     }
-    if (rt_patch_set("fov") >= 0)
+    if (rt_patch_set("fov") >= 0 || (!rt_game_version && rt_patch_set("dkbtall") >= 0))
         opt_slider("DKB_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
 }
 

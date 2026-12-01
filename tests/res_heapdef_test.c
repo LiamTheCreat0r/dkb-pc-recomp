@@ -30,6 +30,7 @@ void fs_init(void) {}
 int dkb_wide_output(unsigned out[2]) { (void)out; return 0; }
 int dkb_ui_overlay(void) { return 0; }
 void dkb_wide_init(void) {}
+int dkb_wide_fov(int pct) { (void)pct; return 0; }
 GfxStats gfx_counters;
 
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }

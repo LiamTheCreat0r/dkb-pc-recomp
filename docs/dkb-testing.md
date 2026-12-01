@@ -312,7 +312,8 @@ A render resolution from 16:10 to 16:9 (1920x1200, 2560x1600; no ultrawide setti
 camera keeps the horizontal view of 16:9 and shows more above and below, and the HUD and menus stay whole in a
 centred 16:9 area with square pixels (the 1920x1080 UI canvas is not stretched to the taller screen). Patch set
 `dkbtall` (`recomp/patches-dkb*.txt`) calls `dkb_wide.c` `vert_plus` in the camera's projection update and reset,
-which widens the vertical field of view so that its tangent is divided by aspect / 16:9; the `dkbwide` UI sites divide
+which widens the vertical field of view so that its tangent is divided by aspect / 16:9 (and multiplied by `fov` / 100
+when `fov` is not 100: the same sites, on for any display shape then, `dkb_wide.c` `dkb_wide_fov`); the `dkbwide` UI sites divide
 the UI projection's y row by 16:9 / aspect instead of its x row. `dkb.log` says `ultrawide off, Vert+ (HUD in a
 centred 16:9 area)`. In play the 3D fills the whole screen. On screens made only of UI (the title menu, loading
 tips) the overlay `romfs-patches-<w>x<h>` fills the bands above and below the 16:9 area: `tools/dkb_wide_layout.py`

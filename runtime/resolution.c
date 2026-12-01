@@ -323,6 +323,11 @@ void res_fov_live(void) {
     pct = pct < FOV_MIN ? FOV_MIN : pct > FOV_MAX ? FOV_MAX : pct;
     if (pct == shown) return;
     shown = pct;
+    if (!rt_game_version) {   // Bananza: through the Vert+ sites (dkb_wide.c dkb_wide_fov)
+        if (dkb_wide_fov(pct)) rt_log("Bananza resolution: field of view %d%% of the game's", pct);
+        else rt_log("Bananza resolution: this build has no field-of-view patch; DKB_FOV=%d does nothing", pct);
+        return;
+    }
     if (set < 0) {
         rt_log("resolution: this game version has no field-of-view patch; DKB_FOV=%d does nothing", pct);
         return;

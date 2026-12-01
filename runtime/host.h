@@ -375,6 +375,7 @@ void dkb_native_aa_live(void);                             // re-read the Upscal
 // 3.0); 0 for auto or a word that is none of them.
 float dkb_dlss_mode_ratio(const char *mode);
 int dkb_ui_overlay(void);                                  // wider than 16:9, or taller with Vert+
+int dkb_wide_fov(int pct);                                 // DKB_FOV through the Vert+ sites; 0 without them
 int dkb_wide_output(unsigned out[2]);                      // active mode; optional output gets its size or the stock size
 void dkb_wide_upscale_output(unsigned out[2]);             // Bananza: the size the game's upscaler writes
 int res_sizes(unsigned out[2], unsigned scene[2]);         // the output and scene sizes in effect (the game's own
