@@ -208,6 +208,10 @@ class Nup:
         dir_index = pkg.exefs_dir if which == 'exefs' else pkg.romfs_dir
         return [] if dir_index == NO_DIR else list(self.walk(dir_index))
 
+    def file_identity(self, idx):
+        _, size, _, _, sha, _ = self.files[idx]
+        return size, sha
+
 
 def open_container(path):
     """The Nup of a .nup, or the equivalent view of a .nx (NXFormat, tools/extract_nx.py), by the file's magic."""
@@ -298,6 +302,10 @@ class Combined:
 
     def package_files(self, pkg, which):
         return [(parts, pkg.offset + idx) for parts, idx in pkg.container.package_files(pkg, which)]
+
+    def file_identity(self, idx):
+        container, local = self.files.locate(idx)
+        return container.file_identity(local)
 
     def file_chunks(self, zstd, idx, verify):
         container, local = self.files.locate(idx)

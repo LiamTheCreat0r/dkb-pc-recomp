@@ -186,6 +186,11 @@ class Nx:
             raise self.error('file block references outside the table')
         return size, first, count, sha
 
+    def file_identity(self, idx):
+        # The manifest carries both fields, independent of how many blocks store the file.
+        size, _, _, sha = self.file_record(idx)
+        return size, sha
+
     def block_id(self, ref):
         return struct.unpack_from('<I', self.man, self.ref_off + ref * 4)[0]
 
