@@ -68,6 +68,12 @@ static inline int pidx_overlaps(const pidx *x, uintptr_t lo, uintptr_t hi) {
     return at < x->n && x->e[at].lo < hi;
 }
 
+// The caller holds the pool mutex and e belongs to x. Touching endpoints are disjoint.
+static inline int pidx_alone(const pidx *x, const pidx_ent *e) {
+    int i = (int)(e - x->e);
+    return (i == 0 || x->maxhi[i - 1] <= e->lo) && (i + 1 == x->n || x->e[i + 1].lo >= e->hi);
+}
+
 /* Exact-query memoization, protected by the SAME mutex as the index. The caller
    must invalidate after every successful insertion/removal, including while the
    experiment is disabled. It stores indices, not retained resource pointers.

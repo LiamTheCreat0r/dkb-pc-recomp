@@ -936,22 +936,16 @@ int vk_mem_descriptor_key(uint64_t addr, uint64_t size, VkDescKey *out) {
     if (r && r->kind == POOL_IMPORT) {
         *out = (VkDescKey){0, addr};
         ok = 1;
-        if (fast) {
-            int i = (int)(e - pool_index.e);
-            if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
-                dkey_memo[1] = dkey_memo[0];
-                dkey_memo[0] = (typeof(dkey_memo[0])){__atomic_load_n(&pool_gen, __ATOMIC_RELAXED), e->lo, e->hi, 0, 0};
-            }
+        if (fast && pidx_alone(&pool_index, e)) {
+            dkey_memo[1] = dkey_memo[0];
+            dkey_memo[0] = (typeof(dkey_memo[0])){__atomic_load_n(&pool_gen, __ATOMIC_RELAXED), e->lo, e->hi, 0, 0};
         }
     } else if (r && r->kind == POOL_PHYS) {
         *out = (VkDescKey){r->storage_serial, addr - r->lo};
         ok = 1;
-        if (fast) {
-            int i = (int)(e - pool_index.e);
-            if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
-                dkey_memo[1] = dkey_memo[0];
-                dkey_memo[0] = (typeof(dkey_memo[0])){__atomic_load_n(&pool_gen, __ATOMIC_RELAXED), e->lo, e->hi, r->storage_serial, r->lo};
-            }
+        if (fast && pidx_alone(&pool_index, e)) {
+            dkey_memo[1] = dkey_memo[0];
+            dkey_memo[0] = (typeof(dkey_memo[0])){__atomic_load_n(&pool_gen, __ATOMIC_RELAXED), e->lo, e->hi, r->storage_serial, r->lo};
         }
     } else if (r && r->kind == POOL_VIRT) {
         uint64_t rel = addr - r->lo, k = rel / NVN_VPOOL_PAGE;
@@ -1036,8 +1030,7 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
     int st = r && r->kind == POOL_IMPORT && staged_pending(r);
     VkBuffer ib = r && r->kind == POOL_IMPORT && !st ? r->buf : VK_NULL_HANDLE;   // staged_pending: no torn r->buf
     if (r && (r->kind == POOL_IMPORT ? ib != VK_NULL_HANDLE || st : r->kind == POOL_PHYS)) {
-        int i = (int)(e - pool_index.e);
-        if ((i == 0 || pool_index.maxhi[i - 1] <= e->lo) && (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= e->hi)) {
+        if (pidx_alone(&pool_index, e)) {
             // pool_gen is stable here: it changes only under the exclusive lock.
             ResolveHit *h = rhit_add(__atomic_load_n(&pool_gen, __ATOMIC_RELAXED), e->lo, e->hi);
             h->cls = rec_class(r);
@@ -2372,12 +2365,7 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
         // no other pool overlaps it, so another range can never pick a different backing inside those bounds.
         if (!entry || a < entry->lo || b > cached_hi) {
             entry = pidx_find(&pool_index, a, b - a);
-            cached_hi = 0;
-            if (entry) {
-                int i = (int)(entry - pool_index.e);
-                if ((i == 0 || pool_index.maxhi[i - 1] <= entry->lo) &&
-                    (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= entry->hi)) cached_hi = entry->hi;
-            }
+            cached_hi = entry && pidx_alone(&pool_index, entry) ? entry->hi : 0;
         }
         const PoolRec *r = entry ? entry->buf : NULL;
         if (!r || !r->smap || a < r->import_lo || b > r->import_hi) continue;
@@ -6374,8 +6362,7 @@ static void mirror_create(PoolRec *r, BigMirror *fill) {
     pool_lock_shared();
     int i = pidx_upper(&pool_index, r->lo) - 1;
     while (i >= 0 && pool_index.e[i].buf != r) i--;
-    int alone = i >= 0 && (i == 0 || pool_index.maxhi[i - 1] <= pool_index.e[i].lo) &&
-                (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= pool_index.e[i].hi);
+    int alone = i >= 0 && pidx_alone(&pool_index, &pool_index.e[i]);
     // A staged mirror's GPU-owned bytes are protected, fetched and dropped by 4 KiB page, with the page given to the
     // one pool whose import range holds it (staged_fetch): no other pool may reach into its pages. NVN pools are 4 KiB
     // aligned and sized, so this holds unless the import alignment is coarser than a page.
