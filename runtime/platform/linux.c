@@ -478,7 +478,7 @@ void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 const char *plat_console_hide(void) { return NULL; }
 
 // clock_nanosleep wakes within the timer slack (50 us by default) of its deadline; the last PLAT_SPIN_NS are spent
-// yielding so the deadline is met closely, as on Windows.
+// yielding so the deadline is met closely (platform/win32.c plat_sleep_ns spins instead).
 #define PLAT_SPIN_NS 100000u
 
 void plat_sleep_ns(uint64_t ns) {

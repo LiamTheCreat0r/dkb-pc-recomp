@@ -315,7 +315,9 @@ uint64_t plat_now_ns(void) {
 }
 
 // A high-resolution waitable timer per sleeping thread (Windows 10 1803+; one handle per thread, kept until exit)
-// wakes within about 0.1-0.5 ms; the last PLAT_SPIN_NS are spent yielding so the deadline is met closely.
+// wakes within about 0.1-0.5 ms; the last PLAT_SPIN_NS are spent spinning so the deadline is met closely. Not yielding:
+// with every logical processor busy, SwitchToThread hands the core to a ready thread for the rest of its quantum, and a
+// pacing wait measured on 4 logical processors came back 16 to 23 ms late.
 // Without that timer kind, Sleep(1) granularity applies.
 #define PLAT_SPIN_NS 300000u
 
@@ -337,7 +339,7 @@ void plat_wait_ns(uint64_t ns) {
 void plat_sleep_ns(uint64_t ns) {
     uint64_t end = plat_now_ns() + ns;
     if (ns > PLAT_SPIN_NS) plat_wait_ns(ns - PLAT_SPIN_NS);
-    while (plat_now_ns() < end) SwitchToThread();
+    while (plat_now_ns() < end) plat_pause();
 }
 
 void plat_sleep_ms(uint32_t ms) { Sleep(ms); }

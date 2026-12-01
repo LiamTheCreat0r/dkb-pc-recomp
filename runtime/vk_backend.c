@@ -41,11 +41,11 @@ static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
 static PresentJob job;
 static int pending, busy, present_thread;
 
-// Sleeps on a high-resolution timer to 1 ms before at, then yields until at: the timer alone wakes up to ~0.5 ms late.
+// platform/win32.c plat_sleep_ns: a high-resolution timer, then a short spin (yielding here lost whole quanta on a busy
+// CPU). It may end up to about 0.2 ms after at, which the present cadence does not notice.
 void vk_wait_until(uint64_t at) {   // vk.h; the frame generation's display thread waits with it too
     uint64_t now = kern_now_ns();
-    if (at > now + 1500000) plat_wait_ns(at - now - 1000000);
-    while (kern_now_ns() < at) plat_yield();
+    if (at > now) plat_sleep_ns(at - now);
 }
 
 // DKB_PRESENT_HOLD: 1 holds the host present until the pacer's display time (back-edge pacing), 0 sends it once the

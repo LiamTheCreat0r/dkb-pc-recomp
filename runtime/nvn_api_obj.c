@@ -742,14 +742,17 @@ static uint64_t pace(uint64_t *target, uint64_t now, uint64_t period) {
     return 0;
 }
 
+// Raised above the game's own threads (all at normal priority) for the wait, as vk_sync.c submit_record raises the
+// replay. On Windows, platform/win32.c plat_sleep_ns waits on a high-resolution timer and then spins without yielding.
+// With every logical processor busy with game threads, a waiter at normal priority, or one that yielded, got its core
+// back only after a running thread's quantum: on 4 logical processors the wait came back 16 to 23 ms late.
 static void sleep_until(uint64_t deadline) {
-    for (;;) {
-        uint64_t now = kern_now_ns();
-        if (now >= deadline) return;
-        uint64_t d = deadline - now;
-        if (d >= 2000000) plat_sleep_ms((uint32_t)(d / 1000000 - 1));
-        else plat_yield();
-    }
+    uint64_t now = kern_now_ns();
+    if (now >= deadline) return;
+    int prio = plat_thread_priority_get();
+    if (prio < PLAT_PRIO_ABOVE_NORMAL) plat_thread_priority(PLAT_PRIO_ABOVE_NORMAL);
+    plat_sleep_ns(deadline - now);
+    if (prio < PLAT_PRIO_ABOVE_NORMAL) plat_thread_priority(prio);
 }
 
 // NVNwindowAcquireTextureResult nvnWindowAcquireTexture(NVNwindow *w, NVNsync *s, int *index): blocks here, not in the
