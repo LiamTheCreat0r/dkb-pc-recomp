@@ -93,6 +93,13 @@ static void top_up(const VkCtx *c, uint32_t type) {
                "or more on other threads)", (double)block / 1048576.0, type, (long long)H.made, (long long)H.other);
 }
 
+// Only the types of a device-local heap: VRAM on a discrete GPU, all of memory on an integrated one. On a discrete GPU a
+// spare block of a host-memory type (staging, read-back) was 256 MiB of pinned system memory held for growth that the
+// render thread meets rarely: on an RTX 5060 Ti, one block each of types 2 and 3 was made ahead in the first minute.
+static int device_heap(const VkCtx *c, uint32_t type) {
+    return (c->mem_props.memoryHeaps[c->mem_props.memoryTypes[type].heapIndex].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0;
+}
+
 static void headroom_main(void *arg) {
     (void)arg;
     __atomic_store_n(&H.tid, plat_thread_id(), __ATOMIC_RELEASE);
@@ -105,7 +112,7 @@ static void headroom_main(void *arg) {
         plat_mutex_lock(&H.lock);
         const VkCtx *c = H.stop ? NULL : vk_ctx();
         for (uint32_t t = 0; c && t < c->mem_props.memoryTypeCount && t < 64; t++)
-            if (watch >> t & 1) top_up(c, t);
+            if (watch >> t & 1 && device_heap(c, t)) top_up(c, t);
         int stop = H.stop;
         if (stop && (c = vk_ctx()))
             for (uint32_t t = 0; t < 64; t++) drop_anchor(c, t);
