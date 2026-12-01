@@ -26,25 +26,24 @@ As far as we know, no other static recompilation of a Switch 2 game is public.
 ## Status
 
 **Playable on recent NVIDIA cards, well past the first level.** Players report runs through layer -101, sublayer 200,
-the Glacier layer, Snow World (Layer 500), the Resort and the Tempest layer. The current release is 0.5.4
-(28 November), which makes RecompLauncher build and start the game on Windows; 0.5.3 brought amiibo from your own
-tag files, selectable button prompts and a Player 2 controller, NVIDIA DLSS Frame Generation, Chinese, fewer shader
-stalls and an opt-in low-spec profile. The [latest release](https://github.com/Lucas-blip-png/dkb-pc-recomp/releases/latest) carries
+the Glacier layer, Snow World (Layer 500), the Resort and the Tempest layer. The current release is 0.5.5
+(1 December): no frame drops while smashing, USB pads that froze the game work again, a field-of-view setting, less
+ghosting with temporal upscalers (opt-in), faster Linux on AMD and Intel GPUs and less system memory. The [latest release](https://github.com/Lucas-blip-png/dkb-pc-recomp/releases/latest) carries
 `DKB-Launcher.exe`, one small Windows file that installs the build tools, builds the game from your own dump (`.nup`,
 `.nx` or folders) and updates in place with one click. It also has the setup zip, a Linux AppImage, and a
 macOS preview: [docs/installer.md](docs/installer.md).
 
-On `bananza` for the next release: fewer frame drops while smashing (#582, #588), a field-of-view setting (`fov`, F1
-menu), less ghosting with temporal upscalers through the FSR 3.1 reactive mask and per-object motion vectors (both
-opt-in: `reactive_mask = on`, `objmv = 2`, which now covers characters too; #594, #598, #599, #603, #604),
-separate base, update and DLC `.nup` files in setup (#583), steadier pacing on 4-thread CPUs and about 0.5 GB less
-system memory on discrete GPUs. Opt-in sharpening for FSR 3.1 and AMD's mip bias: `fsr3_sharpness`, `lod_bias =
-amd` (#607). Setup handles `.nx` archives fully (#608, #611, #612), and RenHDrum is at v0.7.0 (#610).
-Handheld mode fits small outputs such as 1280x720 (#549, #622), and audio loops end where the game asks (#616).
-Setup through RecompLauncher passes the update and DLC as named inputs; use v0.90.0-beta.68 or newer (#609).
-On Linux with AMD and Intel GPUs, the shadow storage write-back copies only bytes the GPU changed (#570, #591).
-USB pads that froze the game since 0.5.2, such as an 8BitDo in XInput mode, work again: SDL uses libusb only with a
-Switch 2 controller or GameCube adapter on USB (`pad_libusb`, #627, #631). FSR 3.1 has `fsr3_shading_change` for speckle on fine edges (#630).
+New in 0.5.5:
+- Fewer frame drops while smashing (#582, #588), a field-of-view setting (`fov`, F1 menu), and USB pads such as an
+  8BitDo in XInput mode no longer freeze the game (`pad_libusb`, #627, #631).
+- Less ghosting with temporal upscalers, opt-in: the FSR 3.1 reactive mask and per-object motion vectors, characters
+  included (`reactive_mask = on`, `objmv = 2`); sharper FSR 3.1 (`fsr3_sharpness`, `lod_bias = amd`,
+  `fsr3_shading_change`).
+- Linux on AMD and Intel GPUs: the shadow storage write-back copies only bytes the GPU changed (#570, #591).
+- Setup: separate base, update and DLC `.nup` files, full `.nx` support, RecompLauncher named inputs (v0.90.0-beta.68
+  or newer), and a check that refuses an incomplete RomFS (#632). Handheld mode fits small outputs (#549, #622).
+- Steadier pacing on 4-thread CPUs, about 0.5 GB less system memory on discrete GPUs, no audio hiss (#576), RenHDrum
+  0.7 (#610) and a calibrated gyro (#585).
 
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).
