@@ -92,6 +92,9 @@ static void voice_reset(ServerVoice *v) {
 
 // A repeat can lie outside the first pass but must fit the backing data. With no usable loop end, keep
 // the existing whole-wave or start-only fallback. Resolve this once, when the client submits the buffer.
+// This departs from Eglantine on purpose (decode.cpp DecodeFromWaveBuffers): there a loop end equal to the loop start
+// decodes no samples, which would spin on an empty region, and one below it replays [start, end); here both take the
+// whole-wave fallback, so a malformed loop still plays and keeps the played-sample counter moving.
 static void prepare_loop(AudrenWaveBuffer *b, const AudrenVoiceIn *voice) {
     if (!b->loop) return;
     if (b->loop_start >= 0 && b->loop_end > b->loop_start) {

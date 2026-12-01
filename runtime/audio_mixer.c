@@ -566,7 +566,7 @@ static float sample_at(Walk *w, int ch) {
     default: { float s; memcpy(&s, p, 4); return s; }
     }
 }
-static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_renderer.c: no samples, played on arrival */
+static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audren.c: no samples, played on arrival */
     while (!w->ended && w->valid[w->index] && audio_buffer_empty(&w->v->buffers[w->index])) {
         const AudrenWaveBuffer *b = &w->v->buffers[w->index];
         if (b->loop && b->loop_count < 0) { w->ended = 1; break; }
@@ -574,7 +574,7 @@ static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_rend
         if (b->end_of_stream) w->ended = 1;
     }
 }
-static void walk_step(Walk *w) {   /* the same transitions as advance_voice in audio_renderer.c */
+static void walk_step(Walk *w) {   /* the same transitions as advance_voice in audren.c */
     if (w->ended || !w->valid[w->index]) { w->ended = 1; return; }
     const AudrenWaveBuffer *b = &w->v->buffers[w->index];
     AudrenSampleRange range = audio_wave_range(b, w->loops);

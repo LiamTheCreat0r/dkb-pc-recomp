@@ -62,7 +62,9 @@ static struct {
 // It does not cover the packets' recording or submission: the replay thread queues RCAS for FSR 3.1 while the present
 // can release at exit, so vk_fsr_release frees only the present's own images and views and the passes themselves go in
 // vk_fsr_destroy, from vk_device.c destroy_all after vk_backend_shutdown's replay_drain(DR_FINISH) and
-// vkDeviceWaitIdle, when no part recorded with them is still on its way. After that they are not made again (released,
+// vkDeviceWaitIdle, when no part recorded with them is still on its way. The game itself never reaches that path
+// (its exit goes from vk_present_release to plat_exit), so there the passes last until the process ends; probes that
+// shut the device down free them there. After that they are not made again (released,
 // set once and never cleared). The lock is a leaf: nothing inside takes another one (bind_pass records through
 // rec_push, which only waits for the ring).
 static PlatMutex init_lock = PLAT_MUTEX_INIT;
