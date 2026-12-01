@@ -811,8 +811,8 @@ int vk_temporal_inputs(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, 
                     m[r * 4 + k] = v;
                 }
             mv_pass(cb, zv, m, w, h, t->jx, t->jy);
-            // DKB_OBJMV: the rigid and terrain draws that moved by themselves get their own motion over the camera's,
-            // when the last camera is the frame just before (the store pairs a draw with that frame only)
+            // DKB_OBJMV: the rigid, terrain and skinned draws that moved by themselves get their own motion over the
+            // camera's, when the last camera is the frame just before (the store pairs a draw with that frame only)
             if (vk_objmv_on && frames_now() - J.frame == 1)
                 vk_objmv_pass(cb, t, J.prev_vp, zv, &S.z, S.zlevel, S.zlayer, w, h, frames_now() + 1);
             memcpy(t->to_prev, m, sizeof t->to_prev);

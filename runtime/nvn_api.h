@@ -130,12 +130,13 @@ uint64_t nvn_ubo_lists_live(void);                         // lists held by copi
 // flag the ranges of those bindings (vk_usnap.c RNG_OBJ) while nvn_ubo_obj_on says the store is on: weak 0 in
 // nvn_api_cmd.c, defined by vk_objmv.c from DKB_OBJMV, the same value for the whole run. nvn_ubo_obj_binding is such a
 // binding, by the rules the store reads by: the vertex stage's camera block (c3, 0x980 bytes; vk_objmv.c note,
-// geo_note) or a 256-byte object block in c4 to c17 (objmv_classify). vk_objmv.c's CAM_BLOCK and OBJ_BLOCK change with
-// it.
+// geo_note), a 256-byte object block in c4 to c17 (objmv_classify), or a palette of 48-byte bone matrices in c4 of at
+// most 8 KiB (objmv_classify, keep_palette). vk_objmv.c's CAM_BLOCK, OBJ_BLOCK, BONE and PALETTE_MAX change with it.
 int nvn_ubo_obj_on(void);
 static inline int nvn_ubo_obj_binding(int stage, int index, uint64_t size) {
     if (stage != NVN_SHADER_STAGE_VERTEX) return 0;
     if (index == 0) return size == 0x980;
+    if (index == 1 && size >= 48 && size <= 0x2000 && size % 48 == 0) return 1;
     return index >= 1 && index <= 14 && size == 0x100;
 }
 // MemoryPoolInvalidateMappedRange: the CPU is about to read pool storage the GPU wrote. Weak no-op in nvn_ext.c; a back

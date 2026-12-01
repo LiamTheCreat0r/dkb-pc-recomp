@@ -3533,8 +3533,8 @@ static const op_hdr *par_collect_walk(VkExec *ex, const op_hdr *h, int d0, int *
             if (__builtin_expect(!dlss_done && ex->depth.image && vk_temporal_wanted(), 0))
                 dlss_done = (uint8_t)vk_dlss_scene_draw(ex);
             if (__builtin_expect(vk_objmv_on, 0)) {   // as in par_take
-                // The motion pass reads the draw's position attribute (vk_objmv.c geo_note): the binds held back
-                // above are made now rather than at the slice's end, which leaves ex the same afterwards
+                // The motion pass reads the draw's vertex attributes (vk_objmv.c geo_note, skin_note): the binds held
+                // back above are made now rather than at the slice's end, which leaves ex the same afterwards
                 if (vk_objmv_mode >= VK_OBJMV_MODE_VECTORS) {
                     if (last_vattr) apply_vattr_inline(ex->pipe.vattr, last_vattr), last_vattr = NULL;
                     if (last_vstream) apply_vstream_inline(ex->pipe.vstream, last_vstream), last_vstream = NULL;
@@ -3704,7 +3704,7 @@ static int record_impl(VkCommandBuffer cb, const uint64_t *handles, int n, uint6
     if (memory) {
         wb_tag_walk = 0;
         vk_mem_wb_tag(0);
-        // Cached copies of the c4 blocks for draw merge; for DKB_OBJMV also of the camera and object blocks
+        // Cached copies of the c4 blocks for draw merge; for DKB_OBJMV also of the camera, object and palette blocks
         // its store reads (vk_usnap.c cpu_reads)
         vk_usnap_cpu_reads(!n ? 0 : objmv ? 2 : vk_exec_draw_merge_on());
         vk_mem_mirror_begin();

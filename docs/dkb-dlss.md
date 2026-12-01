@@ -56,7 +56,7 @@ makes the inputs DLSS needs.
   of the surface behind it. DLSS rejects much of the wrong history there, but animated characters can still leave a
   faint trail or smear, most of all when the camera follows a fast character. The pass assumes the scene viewport
   covers the whole depth image; a scene drawn into part of it (a split view, a letterbox) would get wrong vectors.
-  `objmv` (below) adds the objects' own motion for rigid meshes and terrain chunks.
+  `objmv` (below) adds the objects' own motion for rigid meshes, terrain chunks and skinned characters.
 - History. DLSS keeps its history from frame to frame. It starts again on the first frame, on a change of size (each
   change of the dynamic resolution recreates the DLSS feature, which can hitch), on a new scene depth image and on a
   camera cut (the camera moved more than 20 units or turned more than about 25 degrees in one frame).
@@ -96,30 +96,47 @@ the game's own upscaler runs for the rest of the run.
 
 ### Object motion vectors (`objmv`, issue #580)
 
-The motion vectors are the camera's only, so what moves on its own (the talking rock creature's body, a turning prop,
-a moving platform) gets the vector of a still surface, and the upscaler smears it. `objmv = 2` (`DKB_OBJMV`,
-`0|1|2|3|4|ab`, read at start, `0` by default) gives the rigid meshes and terrain chunks that moved their own vectors,
-for DLSS, FSR 3.1 and FSR 4 alike: all three read the same motion vector image, and only its content changes. The
-replay keeps the world matrix of each rigid and terrain scene draw for one frame (`runtime/vk_objmv.c`: rows 0-2 of the
-draw's 256-byte object block in c4 to c7, from the copy of the uniform blocks taken at the submit call) and pairs each
-draw with the same object's draw in the frame before (the same index buffer, count, base vertex, shaders and target
-size, in draw order). With the setting on, that copy also keeps the regions holding these blocks and the camera block
-in cached host memory, where the store reads them on the CPU. After the camera's pass, the draws whose matrix changed
-are drawn again into the vectors with both frames' matrices and view-projections (`runtime/vk_objmv_pass.c`,
-`runtime/shaders/objmv_vs.vert`), and a fragment counts where its distance from the camera is within 0.2 % of the scene
-depth's (`objmv_fs.frag`), so what is in front of the object, and an alpha-tested hole in it, keep their own vectors. A
-pair whose object moved more than 1 world unit in one frame keeps the camera's vector: in the levels measured that was
-another instance of the mesh drawn in another order, or an object put elsewhere, more often than a fast one. Skinned
-characters keep the camera's vectors. `1` keeps the matrices without drawing anything (the store's cost alone), `3`
-also shows the vector image as colours in place of the picture (the hue is the direction, the brightness the length,
-black no motion), `4` draws every rigid and terrain draw with a partner, moved or not (a consistency test: a still
-object must get the camera's vector), and `ab` is `2` with the pass drawn in the B blocks of `DKB_AB` only, to compare
-its cost within one run. With `0` nothing of it is made, kept or run, and the camera's vectors are as before. Without a
-temporal upscaler (`dlss`, `fsr3` or `fsr4`) the store notes no draw and the snapshot keeps no copy of the object
-blocks, and `dkb.log` says so once ("objmv: no temporal upscaler ... the store notes no draw until one does"). `dkb.log`
-has `objmv:` lines every 1800 frames and at exit: the store's draws, pairs and time on the replay thread, and the pass's
-draws a frame and its recording and GPU time; at exit also the pipelines the pass made (one per position format: every
-draw measured had RGB32F positions).
+The motion vectors are the camera's only, so what moves on its own (Donkey Kong and the other characters, the talking
+rock creature's body, a turning prop, a moving platform) gets the vector of a still surface, and the upscaler smears
+it: a character's face doubles under FSR 3.1. `objmv = 2` (`DKB_OBJMV`, `0|1|2|3|4|ab`, read at start, `0` by default)
+gives the rigid meshes, terrain chunks and skinned characters that moved their own vectors, for DLSS, FSR 3.1 and FSR 4
+alike: all three read the same motion vector image, and only its content changes. The replay keeps the transform of
+each scene draw for one frame (`runtime/vk_objmv.c`, from the copy of the uniform blocks taken at the submit call):
+rows 0-2 of a rigid or terrain draw's 256-byte object block in c4 to c7, and the whole palette of a skinned draw (its
+bones' 3x4 world matrices in c4). With the setting on, that copy also keeps the regions holding these blocks and the
+camera block in cached host memory, where the store reads them on the CPU. It pairs each draw with the same object's
+draw in the frame before (the same index buffer, count, base vertex, shaders and target size, in draw order). After the
+camera's pass, the draws whose transform changed are drawn again into the vectors with both frames' transforms and
+view-projections (`runtime/vk_objmv_pass.c`; `runtime/shaders/objmv_vs.vert` for rigid and terrain draws,
+`objmv_skin.vert` for skinned ones, which skins each vertex with both frames' palettes and the influences the game's
+shader reads: which attributes hold the bone indices and weights comes from the shader's SPIR-V and the draw's vertex
+formats). A fragment counts where its distance from the camera is within 0.2 % of the scene depth's (`objmv_fs.frag`),
+so what is in front of the object, and an alpha-tested hole in it, keep their own vectors. Of a character's draws the
+pass takes the one that writes depth, and for a face whose positions the game rewrites every frame (its morph targets)
+it keeps last frame's positions on the GPU.
+
+What keeps the camera's vector: a rigid or terrain pair whose object moved more than 1 world unit in one frame (in the
+levels measured that was another instance of the mesh drawn in another order, or an object put elsewhere, more often
+than a fast one); a skinned pair that moved more than that, unless a draw of the same mesh in the last frame lies
+within reach (up to 4 units when the mesh is drawn once in each frame, else 4 times the spread of its bones, at least
+1 and at most 4), and no draw of the last frame is the partner of two; a mesh drawn only blended (an eyelash or an eye
+highlight, which then shows the vector of the face behind it); particles and every other draw whose transform the
+store does not know; and a texture that scrolls over a still mesh (water), which no vector can describe.
+
+`1` keeps the transforms without drawing anything (the store's cost alone), `3` also shows the vector image as colours
+in place of the picture (the hue is the direction, the brightness the length, black no motion), `4` draws every rigid,
+terrain and skinned draw with a partner, moved or not, and the skinned draws that write no depth too (a consistency
+test: a still object must get the camera's vector), and `ab` is `2` with the pass drawn in the B blocks of `DKB_AB`
+only, to compare its cost within one run. With `0` nothing of it is made, kept or run, and the camera's vectors are as
+before. Without a temporal upscaler (`dlss`, `fsr3` or `fsr4`) the store notes no draw and the snapshot keeps no copy of
+the object blocks and palettes, and `dkb.log` says so once ("objmv: no temporal upscaler ... the store notes no draw
+until one does"). `dkb.log` has `objmv:` lines every 1800 frames and at exit: the store's draws, pairs and time on the
+replay thread; from `2` on its skinned draws by the verdict of the bone rule (`taken`, or why the draw keeps the
+camera's vector), those whose positions move between two buffers, and how many pairs the rule that no draw is the
+partner of two changed; and the pass's draws a frame (rigid and terrain, then skinned: taken, without a partner, writing
+no depth, drawn, the bytes uploaded and kept in the history) and its recording and GPU time; at exit also the pipelines
+the pass made (one per position format and one per skinned vertex layout: every draw measured had RGB32F positions).
+Each skinned vertex layout the bone rule meets is in the log once (`objmv: skinned vertex layout ...`).
 
 ## FSR 3.1 instead (`upscaler = fsr3`, issue #270)
 

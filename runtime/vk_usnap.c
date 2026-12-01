@@ -103,7 +103,7 @@ static void gen_bump(void) { __atomic_add_fetch(&U.gen, 1, __ATOMIC_RELEASE); }
 // - 1 (DKB_DRAW_MERGE): the regions holding a VS/FS c4 binding of at most 256 bytes (RNG_C4), whose blocks the draw
 //   merge reads (vk_exec_draw.c);
 // - 2 (DKB_OBJMV): those, and the regions holding a block the object motion store reads (RNG_OBJ: the vertex stage's
-//   camera block and its 256-byte object blocks in c4 to c17; nvn_api.h nvn_ubo_obj_binding,
+//   camera block, its 256-byte object blocks in c4 to c17 and its bone palettes in c4; nvn_api.h nvn_ubo_obj_binding,
 //   vk_objmv.c note and geo_note; vk_dlss.c vk_dlss_scene_draw reads the same camera block).
 // The other regions are read by the GPU alone, and mirroring them too would cost the replay thread a second copy of
 // their bytes. A block the CPU reads from a region left out is still read, from the arena: correct, only slower. One

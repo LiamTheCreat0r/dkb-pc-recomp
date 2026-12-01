@@ -135,7 +135,7 @@ static int list_is(const nvn_range_list *l, const Rng *want, size_t n) {
 }
 
 // Bindings that repeat, overlap, touch, cross a 256-byte line, pass 64 KiB, or have no address or no size. Sizes of
-// 256 bytes come up, so the vertex stage's bindings get RNG_OBJ while the store is on.
+// 256 bytes and whole 48-byte bones come up, so the vertex stage's bindings get RNG_OBJ while the store is on.
 static Bind random_bind(void) {
     uint64_t slot = rnd() % 64, addr = 0x10000000ull + slot * 0x1000 + (rnd() % 4 ? (rnd() % 16) * 64 : rnd() % 4096);
     uint64_t size = rnd() % 8 ? 16 + rnd() % 2048 : rnd() % 2 ? 0x20000 : 0;
@@ -620,7 +620,7 @@ static void c4_flag_cases(void) {
 }
 
 // RNG_OBJ (nvn_api.h nvn_ubo_obj_binding) while the object motion store is on (USNAP_LIST_OBJ=1), and nowhere while it
-// is off: on the vertex stage's camera block and its 256-byte blocks in c4 to c17, not on other
+// is off: on the vertex stage's camera block, its 256-byte blocks in c4 to c17 and its palettes in c4, not on other
 // sizes, slots or stages. A range bound with and without a flag keeps the union of its flags whether the repeat meets
 // the last range noted, the seen table after UBO_SEEN_MIN ranges, or a table built from a buffer holding the range
 // twice; the walk (list_check) gives the same flags.
@@ -641,8 +641,11 @@ static void obj_flag_cases(void) {
         {0, 15, 0x100, 0, 0},   // in c18
         {0, 1, 0x100, 1, 1},    // in c4: also a block the draw merge reads
         {1, 1, 0x100, 1, 0},    // the fragment stage's c4
-        {0, 1, 0x1b00, 0, 0},   // c4 of another size
-        {0, 1, 0x30, 1, 0},     // c4 of 48 bytes: a block the draw merge reads alone
+        {0, 1, 0x1b00, 0, 1},   // a palette of 144 bones
+        {0, 1, 0x30, 1, 1},     // one bone: a palette and a c4 block
+        {0, 1, 0x2010, 0, 0},   // more than 8 KiB
+        {0, 1, 0x130, 0, 0},    // not whole bones
+        {0, 3, 0x120, 0, 0},    // six bones in c6: palettes are c4's only
         {5, 1, 0x100, 0, 0},    // the compute stage
     };
     enum { K = sizeof k / sizeof *k };
