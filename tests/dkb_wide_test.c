@@ -93,6 +93,12 @@ static void configured(const char *text, unsigned w, unsigned h, int enabled) {
     memcpy(&factor, test_page + 0x10c, 4);
     CHECK(switched == 1 && page_reads == 2);   // the Vert+ slot is registered whenever the dkbtall set exists
     CHECK(got_w == w && got_h == h);
+    uint32_t handheld[2];
+    memcpy(handheld, test_page + 0x130, sizeof handheld);
+    CHECK(handheld[0] <= w && handheld[1] <= h && !(handheld[0] & 1) && !(handheld[1] & 1));
+    CHECK(abs((int)(9 * handheld[0]) - (int)(16 * handheld[1])) < 32);
+    if (w >= 1920 && h >= 1080) CHECK(handheld[0] == 1920 && handheld[1] == 1080);
+    else CHECK(handheld[0] == w || handheld[1] == h);
     unsigned output[2];
     CHECK(dkb_wide_output(output) == (w * 9 > h * 16));
     CHECK(output[0] == w && output[1] == h);
@@ -126,7 +132,8 @@ static void configured(const char *text, unsigned w, unsigned h, int enabled) {
     memcpy(&pool, test_page + 0x110, 4);
     CHECK(pool == dkb_wide_pool_bytes(w, h) && pool >= 0xc800000);
     for (size_t i = 0; i < sizeof test_page; i++)
-        if (i < 0x100 || (i >= 0x118 && i < 0x11c) || i >= 0x120) CHECK(test_page[i] == 0xa5);
+        if (i < 0x100 || (i >= 0x118 && i < 0x11c) || (i >= 0x120 && i < 0x130) || i >= 0x138)
+            CHECK(test_page[i] == 0xa5);
 }
 
 static void valid(const char *text, unsigned w, unsigned h) { configured(text, w, h, 1); }
@@ -305,6 +312,7 @@ int main(void) {
     valid("7680x2160", 7680, 2160);
     valid("1920x1080", 1920, 1080);
     valid("1280x720", 1280, 720);
+    valid("2560x720", 2560, 720);
     valid("640x360", 640, 360);
     valid("960x540", 960, 540);
     configured("1920x1080", 1920, 1080, 0);
