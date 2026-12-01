@@ -729,6 +729,12 @@ area = "os"
 cmd = ["{python}", "tests/controller_hold_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "pad-libusb"
+tier = 1
+area = "os"
+cmd = ["{python}", "tests/pad_libusb_test.py", "--cc", "{cc}"]
+
+[[test]]
 name = "switch2-rumble"
 tier = 1
 area = "os"
