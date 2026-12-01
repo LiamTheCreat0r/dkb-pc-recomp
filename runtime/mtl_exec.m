@@ -475,12 +475,21 @@ static id<MTLLibrary> clear_lib(void) {
     return g_clear_lib;
 }
 
+static id<MTLRenderPipelineState> clear_pso_for(ClearKey k);
+
+// The clear pipeline for the open pass's attachments
 static id<MTLRenderPipelineState> clear_pso(int index, int type, uint32_t mask) {
     ClearKey k;
     memset(&k, 0, sizeof k);
     for (uint32_t i = 0; i < X.ncolor; i++) k.fmt[i] = X.cview[i] ? (uint32_t)X.cview[i].pixelFormat : 0;
     k.n = (uint8_t)X.ncolor, k.samples = X.pipe.samples > 1 ? X.pipe.samples : 1, k.index = (uint8_t)index, k.type = (uint8_t)type;
     k.mask = mask;
+    return clear_pso_for(k);
+}
+
+static id<MTLRenderPipelineState> clear_pso_for(ClearKey k) {
+    int index = k.index, type = k.type;
+    uint32_t mask = k.mask;
     for (ClearEnt *e = g_clear_pso; e; e = e->next)
         if (!memcmp(&e->k, &k, sizeof k)) return e->pso;
     id<MTLLibrary> lib = clear_lib();
@@ -514,14 +523,8 @@ static id<MTLRenderPipelineState> clear_pso(int index, int type, uint32_t mask) 
     return pso;
 }
 
-// index 0-7: colour target index with value v (16 bytes, of the target's type) through mask; index 8: depth (d) and
-// stencil (s, through smask) as chosen.
-static void clear_draw(int index, const void *v, uint32_t mask, int depth, float dv, int stencil, uint32_t sv, uint32_t smask) {
-    pass_begin();
-    if (!X.rend) return;
-    int type = index < 8 ? is_int_format(X.cview[index].pixelFormat) : 0;
-    id<MTLRenderPipelineState> pso = clear_pso(index, type, mask);
-    if (!pso) return;
+// Depth always passes; depth written when depth, stencil replaced through smask when stencil
+static id<MTLDepthStencilState> clear_dss(int depth, int stencil, uint32_t smask) {
     __strong id<MTLDepthStencilState> *dss = &g_clear_dss[depth != 0][stencil != 0][smask & 0xff];
     if (!*dss) {
         MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
@@ -536,9 +539,20 @@ static void clear_draw(int index, const void *v, uint32_t mask, int depth, float
         }
         *dss = [mtl_device() newDepthStencilStateWithDescriptor:d];
     }
+    return *dss;
+}
+
+// index 0-7: colour target index with value v (16 bytes, of the target's type) through mask; index 8: depth (d) and
+// stencil (s, through smask) as chosen.
+static void clear_draw(int index, const void *v, uint32_t mask, int depth, float dv, int stencil, uint32_t sv, uint32_t smask) {
+    pass_begin();
+    if (!X.rend) return;
+    int type = index < 8 ? is_int_format(X.cview[index].pixelFormat) : 0;
+    id<MTLRenderPipelineState> pso = clear_pso(index, type, mask);
+    if (!pso) return;
     [X.rend setRenderPipelineState:pso];
     X.bound_pso = nil;   // the next draw sets its own
-    [X.rend setDepthStencilState:*dss];
+    [X.rend setDepthStencilState:clear_dss(depth, stencil, smask)];
     [X.rend setStencilReferenceValue:sv & 0xff];
     [X.rend setCullMode:MTLCullModeNone];
     [X.rend setTriangleFillMode:MTLTriangleFillModeFill];
@@ -1798,18 +1812,55 @@ static void op_clear_tex(const p_clear_tex *p) {
     MtlTex *e = mtl_texture_get(p->tex);
     id<MTLTexture> v = e ? mtl_texture_target_view(e, &p->view, p->has_view) : nil;
     if (!v || !(v.usage & MTLTextureUsageRenderTarget)) return;
-    if ((p->mask & 0xf) != 0xf || p->r.xoffset || p->r.yoffset || (p->r.width && p->r.width < (int)v.width) ||
-        (p->r.height && p->r.height < (int)v.height)) {
-        WARN("a partial ClearTexture is not replayed yet: skipped");
-        return;
-    }
+    int depth = v.pixelFormat == MTLPixelFormatDepth32Float || v.pixelFormat == MTLPixelFormatDepth16Unorm ||
+                v.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    int partial = (!depth && (p->mask & 0xf) != 0xf) || p->r.xoffset || p->r.yoffset ||
+                  (p->r.width && p->r.width < (int)v.width) || (p->r.height && p->r.height < (int)v.height);
     clears_flush();
     uploads_flush();   // as in sub_resolve: an upload recorded after the clear would undo it
     pass_end();
     if (X.comp) [X.comp endEncoding], X.comp = nil;
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
-    if (v.pixelFormat == MTLPixelFormatDepth32Float || v.pixelFormat == MTLPixelFormatDepth16Unorm ||
-        v.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+    if (partial) {   // the region and the channel mask: a quad through the clear pipelines, the rest loaded
+        int x0 = p->r.xoffset > 0 ? p->r.xoffset : 0, y0 = p->r.yoffset > 0 ? p->r.yoffset : 0;
+        int x1 = p->r.width ? p->r.xoffset + p->r.width : (int)v.width, y1 = p->r.height ? p->r.yoffset + p->r.height : (int)v.height;
+        if (x1 > (int)v.width) x1 = (int)v.width;
+        if (y1 > (int)v.height) y1 = (int)v.height;
+        if (x1 <= x0 || y1 <= y0 || (!depth && !(p->mask & 0xf))) return;
+        ClearKey k;
+        memset(&k, 0, sizeof k);
+        k.samples = (uint8_t)(v.sampleCount > 1 ? v.sampleCount : 1);
+        if (depth) {
+            k.index = 8;
+            rp.depthAttachment.texture = v, rp.depthAttachment.loadAction = MTLLoadActionLoad;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+        } else {
+            k.fmt[0] = (uint32_t)v.pixelFormat, k.n = 1, k.type = (uint8_t)is_int_format(v.pixelFormat), k.mask = p->mask & 0xf;
+            rp.colorAttachments[0].texture = v, rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        }
+        id<MTLRenderPipelineState> pso = clear_pso_for(k);
+        if (!pso) return;
+        id<MTL4RenderCommandEncoder> r = [X.cb renderCommandEncoderWithDescriptor:rp];
+        full_barrier(r);
+        [r setRenderPipelineState:pso];
+        [r setDepthStencilState:clear_dss(depth, 0, 0)];
+        [r setViewport:(MTLViewport){0, 0, v.width, v.height, 0, 1}];
+        [r setScissorRect:(MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)}];
+        uint64_t zg, vg;
+        *(float *)scratch(16, &zg) = p->c.f[0];
+        memcpy(scratch(16, &vg), p->c.u, 16);
+        [X.vtab setAddress:zg atIndex:0];
+        [X.ftab setAddress:vg atIndex:0];
+        [r setArgumentTable:X.vtab atStages:MTLRenderStageVertex];
+        [r setArgumentTable:X.ftab atStages:MTLRenderStageFragment];
+        [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [r endEncoding];
+        mtl_texture_written(e);
+        F.clears++;
+        return;
+    }
+    if (depth) {
         rp.depthAttachment.texture = v, rp.depthAttachment.loadAction = MTLLoadActionClear;
         rp.depthAttachment.storeAction = MTLStoreActionStore, rp.depthAttachment.clearDepth = p->c.f[0];
     } else {
