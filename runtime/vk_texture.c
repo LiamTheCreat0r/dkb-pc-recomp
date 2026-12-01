@@ -2697,31 +2697,36 @@ static VkSampler make_sampler(VkCtx *c, const samp_par *d) {
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     float lim = c->props.limits.maxSamplerLodBias;
     si.mipLodBias = fmaxf(-lim, fminf(lim, d->lod_bias));
-    // DKB_LOD_BIAS = auto (Bananza; read at the first sampler creation): while a temporal upscaler (upscaler = fsr3, fsr4 or dlss)
-    // draws from a smaller 3D picture, the same samplers pick their mip level as if the picture had the upscaler's
-    // output size: a bias of -log2(output / render), the rule NVIDIA's DLSS guide and AMD's FSR documentation give.
-    // Without it textures are filtered for the small picture and stay soft after the upscale; the upscaler's jittered
-    // frames resolve the extra detail. The scale is the Render resolution's ratio (scene_res; dkb_wide.c
-    // dkb_scene_ratio), 1.5 for "auto", where the game's dynamic resolution usually sits at two thirds
+    // DKB_LOD_BIAS = auto or amd (Bananza; read at the first sampler creation): while a temporal upscaler (upscaler =
+    // fsr3, fsr4 or dlss) draws from a smaller 3D picture, the same samplers pick their mip level as if the picture had
+    // the upscaler's output size: a bias of -log2(output / render), the rule NVIDIA's DLSS guide and AMD's FSR
+    // documentation give. Without it textures are filtered for the small picture and stay soft after the upscale; the
+    // upscaler's jittered frames resolve the extra detail. The scale is the Render resolution's ratio (scene_res;
+    // dkb_wide.c dkb_scene_ratio), 1.5 for "auto", where the game's dynamic resolution usually sits at two thirds
     // (docs/dkb-testing.md). The idea of a mip bias that follows the upscaler is OptiScaler's Mipmap Lod Bias override
     // (https://github.com/optiscaler/OptiScaler, Config.md); no code of it is used. Compare samplers (shadow maps) and
     // samplers that are nearest or without mip levels keep the game's value. The gate is vk_temporal_wanted: the
     // upscaler runs, not just the setting naming it (DLSS without NGX, FSR 4 without AMD's DLLs, which falls back to
     // FSR 3.1). A failure that only shows once frames are drawn (DLSS feature creation, FSR 3.1 context) comes after
     // the bias is fixed, and so does a change of the upscaler from the menu: the first value stays until a restart.
+    // amd is AMD's rule (the FidelityFX SDK documentation of the FSR 3 upscaler, "Mipmap biasing": mipBias =
+    // log2(renderResolution / displayResolution) - 1.0), one stop sharper than auto: -1.58 at Quality's 1.5, -1.0 with
+    // no upscale (dlss_mode = dlaa). The same gate as auto.
     static float upscale_bias = 1;   // 1: not read yet; else <= 0
     if (upscale_bias > 0) {
         upscale_bias = 0;
         const char *res = cfg_value("DKB_SCENE_RES");
-        if (!rt_game_version && !strcmp(cfg_value("DKB_LOD_BIAS"), "auto") &&
-            vk_temporal_wanted() && strcmp(res, "full")) {
+        const char *mode = cfg_value("DKB_LOD_BIAS");
+        const int amd = !strcmp(mode, "amd");
+        if (!rt_game_version && (amd || !strcmp(mode, "auto")) && vk_temporal_wanted() && strcmp(res, "full")) {
             // (as dkb_wide.c dkb_scene_ratio: with scene_res = auto, dlss_mode names the ratio)
             float ratio = strcmp(res, "auto") ? (float)atof(res) : dkb_dlss_mode_ratio(cfg_value("DKB_DLSS_MODE"));
             if (!(ratio >= 1.0f && ratio <= 3.0f)) ratio = 1.5f;
-            upscale_bias = -log2f(ratio);   // (0 at a ratio of 1, dlss_mode = dlaa: no bias)
+            // (auto: 0 at a ratio of 1, dlss_mode = dlaa: no bias)
+            upscale_bias = -log2f(ratio) - (amd ? 1.0f : 0.0f);
             if (upscale_bias < 0)
                 rt_log("vk: mipmapped linear samplers get a mip bias of %.2f for the upscale by %.2f "
-                       "(DKB_LOD_BIAS=auto)", (double)upscale_bias, (double)ratio);
+                       "(DKB_LOD_BIAS=%s)", (double)upscale_bias, (double)ratio, amd ? "amd" : "auto");
         }
     }
     if (upscale_bias < 0 && si.minFilter == VK_FILTER_LINEAR && mf > NVN_MIN_FILTER_LINEAR && !d->cmp_mode)

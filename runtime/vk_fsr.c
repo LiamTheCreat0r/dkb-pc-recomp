@@ -34,6 +34,7 @@
 #include "fsr_easu_spv.h"
 #include "fsr_rcas_spv.h"
 #include "host.h"
+#include "platform/platform.h"
 #include "win_scale_pq_spv.h"
 #include "win_scale_spv.h"
 #include "window_filter.h"
@@ -56,6 +57,8 @@ static struct {
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     int logged;                    // the last result logged (vk_fsr_record)
 } F;
+// init runs once, from the present's thread (vk_fsr_record) or the replay thread (vk_fsr_rcas, for FSR 3.1)
+static PlatMutex init_lock = PLAT_MUTEX_INIT;
 
 static VkPipeline make_pipeline(VkCtx *c, const uint32_t *code, size_t size) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = size, .pCode = code};
@@ -105,6 +108,14 @@ static int init(VkCtx *c) {
     }
     rt_log("vk: window scaling (FSR 1 EASU + RCAS, win_scale) ready for the present");
     return F.ok = 1;
+}
+
+// The passes exist afterwards when the GPU can run them (F.ok); the first caller makes them, the other waits for it.
+static int ensure(VkCtx *c) {
+    plat_mutex_lock(&init_lock);
+    if (!F.tried) init(c);
+    plat_mutex_unlock(&init_lock);
+    return F.ok;
 }
 
 // The pass for the game's own HDR picture, made at its first use: needs A2B10G10R10 as a storage image
@@ -210,8 +221,7 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
         vk_fsr_idle();
         return 0;
     }
-    if (!F.tried) init(c);
-    if (!F.ok) return 0;
+    if (!ensure(c)) return 0;
     VkPipeline win = pq ? pq_pipeline(c) : F.win;
     if (!win) {   // the HDR picture's pass is not available here: the caller blits it unchanged
         vk_fsr_idle();
@@ -279,6 +289,20 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
     vkCmdBlitImage(cb, F.img[last], VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                    VK_FILTER_NEAREST);
     return result;
+}
+
+// RCAS (the sharpening of FSR 1, the pipeline above) on a picture another upscaler made: in (a sampled view) into out
+// (a storage view of an RGBA16F image), both of w x h and in GENERAL, which the caller has made visible to compute
+// reads and writes. sharp is 1..100 as the Sharpness setting (100 sharpens most), mapped to RCAS's stops as
+// vk_fsr_record maps it: (100 - sharp) / 50, so 100 is 0 stops and 1 is 1.98 stops. Records a dispatch and nothing
+// else (the caller adds the barrier that orders the next reader after it); 0 when the passes are not available. The
+// first call makes the passes. Used by vk_fsr3.c vk_fsr3_record (the setting fsr3_sharpness).
+int vk_fsr_rcas(VkCommandBuffer cb, VkImageView in, VkImageView out, uint32_t w, uint32_t h, int sharp) {
+    if (!ensure(vk_ctx()) || !F.rcas) return 0;
+    float rcas[8] = {(float)w, (float)h, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
+    bind_pass(cb, F.rcas, in, out, rcas);
+    vkCmdDispatch(cb, (w + 15) / 16, (h + 15) / 16, 1);
+    return 1;
 }
 
 // The present needs no scaling pass this frame (nothing to do, or the pass is not available): the images go back, made
