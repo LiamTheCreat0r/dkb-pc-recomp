@@ -704,6 +704,12 @@ area = "gfx"
 cmd = ["{python}", "tests/draw_merge_ready_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
 
 [[test]]
+name = "objmv-pairing"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/objmv_pairing_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+
+[[test]]
 name = "usnap-list"
 tier = 1
 area = "gfx"

@@ -122,8 +122,9 @@ int vk_objmv_prev(uint32_t id, VkObjmvXform *now, VkObjmvXform *prev);
 // The run's totals in the log, once (vk_backend.c gfx_exit_log).
 void vk_objmv_exit_log(void);
 // The replay thread: how many draws the store noted in frame (gfx_counters.frames + 1 of the frame being replayed),
-// 0 when the store holds another frame; and a draw's geometry (NULL: none kept).
+// 0 when the store holds another frame. Their pairings are fixed once the motion pass takes this count.
 uint32_t vk_objmv_frame_draws(uint64_t frame);
+// A draw's geometry (NULL: none kept).
 const VkObjmvGeo *vk_objmv_geo(uint32_t id);
 // A skinned draw's bone attributes (NULL: none kept; valid as vk_objmv_geo's geometry).
 const VkObjmvSkin *vk_objmv_skin(uint32_t id);
