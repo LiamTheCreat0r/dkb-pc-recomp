@@ -86,7 +86,26 @@ static void voice_reset(ServerVoice *v) {
     v->consumed = 0;
     v->loops_done = 0;
     memset(&v->adpcm, 0, sizeof v->adpcm);
+    v->adpcm.buffer = -1;
     memset(v->biquad_state, 0, sizeof v->biquad_state);
+}
+
+// A repeat can lie outside the first pass but must fit the backing data. With no usable loop end, keep
+// the existing whole-wave or start-only fallback. Resolve this once, when the client submits the buffer.
+static void prepare_loop(AudrenWaveBuffer *b, const AudrenVoiceIn *voice) {
+    if (!b->loop) return;
+    if (b->loop_start >= 0 && b->loop_end > b->loop_start) {
+        uint64_t end = (uint32_t)b->loop_end;
+        if (voice->sample_format == FMT_ADPCM) {
+            if (audio_adpcm_byte(end - 1) < b->size) return;
+        } else {
+            int bytes = audio_pcm_bytes(voice->sample_format);
+            if (bytes && voice->channel_count >= 1 && voice->channel_count <= 6 &&
+                end * voice->channel_count * (unsigned)bytes <= b->size) return;
+        }
+    }
+    if (b->loop_start <= b->start || b->loop_start >= b->end) b->loop_start = b->start;
+    b->loop_end = b->end;
 }
 
 static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
@@ -106,6 +125,7 @@ static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
         const AudrenWaveBuffer *w = &in->wave_buffers[i];
         if (!w->sent) {
             v->buffers[i] = *w;
+            prepare_loop(&v->buffers[i], in);
             v->pending[i] = 1;
         }
     }
@@ -116,7 +136,7 @@ static void update_voice(AudioRenderer *r, const AudrenVoiceIn *in) {
 
 // No samples (no memory, no size or an empty range): the DSP counts the buffer as played when it reaches it, so a
 // stream's empty last buffer does not hold up the buffers queued behind it.
-int audio_buffer_empty(const AudrenWaveBuffer *b) { return !b->address || !b->size || b->end <= b->start; }
+int audio_buffer_empty(const AudrenWaveBuffer *b) { return !b->address || !b->size || b->start < 0 || b->end <= b->start; }
 
 static void skip_empty(AudioRenderer *r, ServerVoice *v) {
     while (v->valid[v->index] && audio_buffer_empty(&v->buffers[v->index])) {
@@ -181,6 +201,7 @@ static void voices_prepare(AudioRenderer *r) {
                     if ((unsigned)i == v->index) {
                         v->offset = 0;
                         v->loops_done = 0;
+                        v->adpcm.buffer = -1;
                     }
                 }
             skip_empty(r, v);
@@ -333,15 +354,17 @@ static void advance_voice(AudioRenderer *r, ServerVoice *v, double out_seconds) 
     v->fraction = want - (double)samples;
     while (samples && v->valid[v->index]) {
         AudrenWaveBuffer *b = &v->buffers[v->index];
-        uint64_t length = (uint64_t)(b->end - b->start), left = length - v->offset;
+        if (audio_buffer_empty(b)) break;   // an endless empty buffer left by skip_empty cannot advance
+        AudrenSampleRange range = audio_wave_range(b, v->loops_done);
+        uint64_t length = (uint64_t)((int64_t)range.end - range.start), left = length - v->offset;
         uint64_t step = samples < left ? samples : left;
         v->offset += step;
         v->played += step;
         samples -= step;
         if (v->offset < length) break;
         if (b->loop && (b->loop_count < 0 || v->loops_done < b->loop_count)) {
-            v->loops_done++;
-            v->offset = b->loop_start > b->start && b->loop_start < b->end ? (uint64_t)(b->loop_start - b->start) : 0;
+            v->loops_done = b->loop_count < 0 ? 1 : v->loops_done + 1;
+            v->offset = 0;
             continue;
         }
         v->valid[v->index] = 0;

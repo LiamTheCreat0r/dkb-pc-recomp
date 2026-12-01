@@ -189,6 +189,13 @@ area = "audio"
 cmd = ["{python}", "tests/audio_splitter_order_test.py", "--cc", "{cc}", "--opt", "2", "--out", "{out}"]
 
 [[test]]
+name = "audio-wave-loop"
+tier = 1
+area = "audio"
+paths = ["runtime/audren.c", "runtime/audren.h", "runtime/audio_mixer.c", "tests/audio_wave_loop.c"]
+cmd = ["{python}", "tests/audio_wave_loop_test.py", "--cc", "{cc}", "--out", "{out}"]
+
+[[test]]
 name = "nvn-mode-trace"
 tier = 1
 area = "nvn"
