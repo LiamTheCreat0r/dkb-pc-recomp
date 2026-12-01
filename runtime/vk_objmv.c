@@ -1091,8 +1091,14 @@ static void take_back(Frame *f, const Frame *p, KeyEnt *ke) {
     Rec *r0 = rec_at(f, ke->first);
     r0->status = VK_OBJMV_JUMPED;
     rec_at(p, r0->partner)->flags &= (uint8_t)~REC_TAKEN;
+    r0->partner = VK_OBJMV_NONE;
     ke->free_prev++;   // the one-draw limit only applied with a sole previous candidate
-    if (r0->tgi != TGI_NONE) f->tc[r0->tgi].st[VK_OBJMV_PAIRED]--, f->tc[r0->tgi].st[VK_OBJMV_JUMPED]++;
+    if (r0->tgi != TGI_NONE) {
+        TargetCount *t = &f->tc[r0->tgi];
+        t->st[VK_OBJMV_PAIRED]--, t->st[VK_OBJMV_JUMPED]++;
+        if (r0->skv && (r0->flags & REC_MOVING)) t->moving--;
+    }
+    r0->flags &= (uint8_t)~REC_MOVING;
 }
 
 static uint32_t note(const VkExec *ex, uint32_t op, const void *payload, int c4o, uint64_t c4a, uint64_t c4s) {
