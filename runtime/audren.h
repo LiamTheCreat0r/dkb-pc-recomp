@@ -70,6 +70,27 @@ typedef struct { uint64_t played_samples; uint32_t wave_buffers_consumed, voice_
 enum { PLAY_STARTED, PLAY_STOPPED, PLAY_PAUSED };
 enum { FMT_INVALID, FMT_PCM8, FMT_PCM16, FMT_PCM24, FMT_PCM32, FMT_PCMF32, FMT_ADPCM };
 
+typedef struct { int32_t start, end; } AudrenSampleRange;
+static inline int audio_pcm_bytes(int format) {
+    switch (format) {
+    case FMT_PCM8: return 1;
+    case FMT_PCM16: return 2;
+    case FMT_PCM24: return 3;
+    case FMT_PCM32: case FMT_PCMF32: return 4;
+    default: return 0;
+    }
+}
+
+// The data byte holding sample i. Each DSP-ADPCM frame starts with a predictor/scale byte.
+static inline uint64_t audio_adpcm_byte(uint64_t i) { return i / 14 * 8 + 1 + i % 14 / 2; }
+
+// Eglantine command/data_source/decode.cpp, DecodeFromWaveBuffers: the first pass uses the wave range.
+// The repeat range is resolved when the slot is submitted. The offset is relative to the current pass.
+static inline AudrenSampleRange audio_wave_range(const AudrenWaveBuffer *b, int32_t loops_done) {
+    if (loops_done) return (AudrenSampleRange){b->loop_start, b->loop_end};
+    return (AudrenSampleRange){b->start, b->end};
+}
+
 typedef struct {
     float volume;
     uint32_t sample_rate;
@@ -127,6 +148,13 @@ _Static_assert(__builtin_offsetof(AudrenAuxParam, send_info) == 64, "auxiliary e
 #define AUDREN_BEHAVIOR_OUT 0xb0u
 #define AUDREN_RENDER_INFO_OUT 0x10u
 
+typedef struct {
+    int16_t history[2];
+    int32_t buffer;   // active slot, or -1 to load its context at the start of the next pass
+    uint64_t at;      // next source sample to decode
+    uint8_t header;   // predictor and scale until the next ADPCM frame
+} AudrenAdpcmCursor;
+
 // Server-side voice: the DSP's view of one client voice (Ryujinx.Audio VoiceInfo, as ported in MacNativeGames).
 typedef struct {
     AudrenVoiceIn in;
@@ -144,7 +172,7 @@ typedef struct {
     int32_t loops_done;
     uint64_t played;
     uint32_t consumed, drops;
-    struct { int16_t history[2]; int32_t buffer; uint64_t at; } adpcm;   // DSP-ADPCM decode cursor (buffer slot, next sample) and history
+    AudrenAdpcmCursor adpcm;
     float biquad_state[2][6][2];   // filter, channel: transposed direct-form II delays
 } ServerVoice;
 enum { SV_STOPPED, SV_STARTED, SV_PAUSED, SV_STOPPING };

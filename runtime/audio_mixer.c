@@ -518,36 +518,43 @@ void audio_mixer_update_effects(AudioRenderer *r) {
 }
 
 /* ---------- voice decoding along the voice clock's sample path ---------- */
-typedef struct { ServerVoice *v; unsigned index; uint64_t offset; int32_t loops; uint8_t valid[4]; int ended; int16_t h1, h2; int32_t abuf; uint64_t aat; } Walk;
-static int fmt_bytes(int f) { return f == FMT_PCM8 ? 1 : f == FMT_PCM16 ? 2 : f==FMT_PCM24?3:f == FMT_PCM32 || f == FMT_PCMF32 ? 4 : 0; }
+typedef struct { ServerVoice *v; unsigned index; uint64_t offset; int32_t loops; uint8_t valid[4]; int ended; AudrenAdpcmCursor adpcm; } Walk;
 /* DSP-ADPCM: 8-byte frames of a predictor/scale byte and 14 4-bit samples; the history runs across samples. */
 static int16_t adpcm_next(Walk *w, const AudrenWaveBuffer *b, const int16_t *coef, uint64_t i) {
     const uint8_t *d = (const uint8_t *)(uintptr_t)b->address;
     uint64_t frame = i / 14, nib = i % 14;
-    if ((frame + 1) * 8 > b->size) return 0;
-    uint8_t ps = d[frame * 8]; int scale = 1 << (ps & 15), pred = (ps >> 4) & 7;
+    AudrenAdpcmCursor *ad = &w->adpcm;
+    if (!nib) ad->header = d[frame * 8];
+    int scale = 1 << (ad->header & 15), pred = (ad->header >> 4) & 7;
     int n = (d[frame * 8 + 1 + nib / 2] >> ((nib & 1) ? 0 : 4)) & 15; if (n >= 8) n -= 16;
-    int64_t s = (int64_t)n * scale * 2048 + 1024 + (int64_t)coef[pred * 2] * w->h1 + (int64_t)coef[pred * 2 + 1] * w->h2;
+    int64_t s = (int64_t)n * scale * 2048 + 1024 + (int64_t)coef[pred * 2] * ad->history[0] + (int64_t)coef[pred * 2 + 1] * ad->history[1];
     s >>= 11; if (s > 32767) s = 32767; if (s < -32768) s = -32768;
-    w->h2 = w->h1; w->h1 = (int16_t)s; return (int16_t)s;
+    ad->history[1] = ad->history[0]; ad->history[0] = (int16_t)s; return (int16_t)s;
 }
 static float sample_at(Walk *w, int ch) {
     if (w->ended || !w->valid[w->index]) return 0;
     ServerVoice *v = w->v; const AudrenWaveBuffer *b = &v->buffers[w->index];
-    uint64_t i = (uint64_t)b->start + w->offset; int f = v->in.sample_format, cc = (int)v->in.channel_count;
+    AudrenSampleRange range = audio_wave_range(b, w->loops);
+    if (range.start < 0 || range.end <= range.start || w->offset >= (uint32_t)(range.end - range.start)) return 0;
+    uint64_t i = (uint64_t)range.start + w->offset; int f = v->in.sample_format, cc = (int)v->in.channel_count;
     if (f == FMT_ADPCM) {
-        if (cc != 1 || !v->in.extra_address || v->in.extra_size < 32) return 0;
+        if (cc != 1 || !v->in.extra_address || v->in.extra_size < 32 || audio_adpcm_byte(i) >= b->size) return 0;
         const int16_t *coef = (const int16_t *)(uintptr_t)v->in.extra_address;
-        if (w->abuf != (int32_t)w->index || w->aat > i + 1) {   /* (re)start this buffer: from its context, else from the frame boundary with carried history */
-            w->abuf = (int32_t)w->index;
-            if (b->context_address && b->context_size >= 6) { const int16_t *c = (const int16_t *)(uintptr_t)b->context_address; w->h1 = c[1]; w->h2 = c[2]; w->aat = (uint64_t)b->start; }
-            else w->aat = (uint64_t)b->start - (uint64_t)b->start % 14;
-            if (i < w->aat) w->aat = i;
+        AudrenAdpcmCursor *ad = &w->adpcm;
+        if (ad->buffer != (int32_t)w->index || ad->at > i + 1) {
+            ad->buffer = (int32_t)w->index;
+            ad->at = (uint64_t)range.start;
+            // The supplied context belongs to the first sample of the pass, including a mid-frame loop start.
+            // Without one, repeats continue with the decoder's history and predictor.
+            if (b->context_address && b->context_size >= 6) {
+                const int16_t *c = (const int16_t *)(uintptr_t)b->context_address;
+                ad->header = (uint8_t)c[0]; ad->history[0] = c[1]; ad->history[1] = c[2];
+            } else if (!w->loops) ad->at -= ad->at % 14;
         }
-        while (w->aat <= i) adpcm_next(w, b, coef, w->aat++);
-        return w->h1 / 32768.0f;
+        while (ad->at <= i) adpcm_next(w, b, coef, ad->at++);
+        return ad->history[0] / 32768.0f;
     }
-    int bytes = fmt_bytes(f); if (!bytes || ch >= cc) return 0;
+    int bytes = audio_pcm_bytes(f); if (!bytes || cc < 1 || cc > 6 || (unsigned)ch >= (unsigned)cc) return 0;
     uint64_t at = (i * (uint64_t)cc + (uint64_t)ch) * (uint64_t)bytes;
     if (at + (uint64_t)bytes > b->size) return 0;
     const uint8_t *p = (const uint8_t *)(uintptr_t)b->address + at;
@@ -562,7 +569,7 @@ static float sample_at(Walk *w, int ch) {
 static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_renderer.c: no samples, played on arrival */
     while (!w->ended && w->valid[w->index] && audio_buffer_empty(&w->v->buffers[w->index])) {
         const AudrenWaveBuffer *b = &w->v->buffers[w->index];
-        if (b->loop && b->loop_count < 0) break;
+        if (b->loop && b->loop_count < 0) { w->ended = 1; break; }
         w->valid[w->index] = 0; w->offset = 0; w->loops = 0; w->index = (w->index + 1) & 3;
         if (b->end_of_stream) w->ended = 1;
     }
@@ -570,9 +577,14 @@ static void walk_skip_empty(Walk *w) {   /* the same as skip_empty in audio_rend
 static void walk_step(Walk *w) {   /* the same transitions as advance_voice in audio_renderer.c */
     if (w->ended || !w->valid[w->index]) { w->ended = 1; return; }
     const AudrenWaveBuffer *b = &w->v->buffers[w->index];
-    uint64_t length = (uint64_t)(b->end - b->start);
+    AudrenSampleRange range = audio_wave_range(b, w->loops);
+    uint64_t length = (uint64_t)((int64_t)range.end - range.start);
     if (++w->offset < length) return;
-    if (b->loop && (b->loop_count < 0 || w->loops < b->loop_count)) { w->loops++; w->offset = b->loop_start > b->start && b->loop_start < b->end ? (uint64_t)(b->loop_start - b->start) : 0; return; }
+    if (b->loop && (b->loop_count < 0 || w->loops < b->loop_count)) {
+        w->loops = b->loop_count < 0 ? 1 : w->loops + 1;
+        w->offset = 0; w->adpcm.buffer = -1;
+        return;
+    }
     w->valid[w->index] = 0; w->offset = 0; w->loops = 0; w->index = (w->index + 1) & 3;
     if (b->end_of_stream) w->ended = 1;
     walk_skip_empty(w);
@@ -589,19 +601,24 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
     static int linear = -1;
     if (linear < 0) { const char *e = cfg_get("DKB_AUDIO_SRC"); linear = e && !strcmp(e, "linear"); }
     const double step = v->in.sample_rate * (v->in.pitch > 0 ? v->in.pitch : 1.0) / r->param.sample_rate;
-    Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm.history[0], v->adpcm.history[1], v->adpcm.buffer, v->adpcm.at};
+    Walk w = {v, v->index, v->offset, v->loops_done, {0}, 0, v->adpcm};
     memcpy(w.valid, v->valid, sizeof w.valid);
     walk_skip_empty(&w);
     int cc = (int)v->in.channel_count; double frac = v->fraction;
     if (cc > 6) cc = 6;
     if (linear) {
         for (int k = 0; k < frames; k++) {
+            for (int c = 0; c < cc; c++) out[c][k] = sample_at(&w, c);
             Walk next = w; walk_step(&next);
-            for (int c = 0; c < cc; c++) { float s0 = sample_at(&w, c), s1 = sample_at(&next, c); out[c][k] = (float)(s0 + (s1 - s0) * frac); }
+            for (int c = 0; c < cc; c++) { float s0 = out[c][k], s1 = sample_at(&next, c); out[c][k] = (float)(s0 + (s1 - s0) * frac); }
             frac += step;
-            while (frac >= 1.0) { frac -= 1.0; walk_step(&w); }
+            while (frac >= 1.0) {
+                frac -= 1.0; walk_step(&w);
+                // A skipped sample still feeds ADPCM's history, even if the next step crosses a loop.
+                if (frac >= 1.0 && v->in.sample_format == FMT_ADPCM) sample_at(&w, 0);
+            }
         }
-        v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
+        v->adpcm = w.adpcm;
         return;
     }
     const int q = v->in.src_quality;   // 0 Medium, 1 High, 2 Low (Eglantine audio_core/common/common.h SrcQuality)
@@ -656,7 +673,7 @@ static void voice_render(AudioRenderer *r, ServerVoice *v, float out[6][MAX_FRAM
             int64_t at = (int64_t)(back + adv) - 3 + j;
             v->src_hist[c][j] = at >= 0 ? in[c * n + (uint64_t)at] : v->src_hist[c][3 - back + at];
         }
-    v->adpcm.history[0] = w.h1; v->adpcm.history[1] = w.h2; v->adpcm.buffer = w.abuf; v->adpcm.at = w.aat;
+    v->adpcm = w.adpcm;
 }
 
 /* ---------- mixing ---------- */
