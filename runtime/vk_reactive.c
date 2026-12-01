@@ -9,15 +9,18 @@
 // turns the mask on in the B blocks of DKB_AB only, to compare the picture with and without it at nearly the same
 // moment.
 //
-// The pass keeps the last frame's blurred luma at the render size (two images, used in turn). A frame after a gap, a
-// size change or a history reset compares nothing, and its mask is 0. Its GPU time is measured with two timestamps and
-// logged with the frame count every 1800 frames.
+// The pass keeps the last frame's blurred luma at the render size (two images, used in turn). A frame after a gap or an
+// FSR 3.1 evaluation without the mask, a size change or a history reset compares nothing, and its mask is 0. Its GPU
+// time is measured with two timestamps and logged with the frame count every 1800 frames. The images (about 5 bytes a
+// render pixel) go when reactive_mask is set to off and when FSR 3.1 lets its own images go (vk_fsr3.c
+// vk_fsr3_idle_release); the next frame with the mask makes them again.
 #include <stdio.h>
 #include <string.h>
 
 #include "cfg.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "temporal_idle.h"
 #include "vk.h"
 
 #include "reactive_mask_spv.h"
@@ -50,7 +53,8 @@ static struct {
     uint32_t w, h, cur;   // the images' size; luma[cur] is the last frame's
     int laid_out;         // the images have their first layout
     int have;             // a frame was measured: its luma is in luma[cur]
-    uint64_t frame;       // the frame it was measured at
+    uint64_t evals;       // FSR 3.1 evaluations so far, with the mask or without (calls of vk_reactive_record)
+    uint64_t kept;        // the evaluation whose luma is in luma[cur]
     float jx, jy;         // that frame's jitter
     VkQueryPool qp;       // the pass's GPU time: a pair of timestamps per slot, read once its submission is done
     uint64_t qfence[RING];
@@ -60,13 +64,19 @@ static struct {
 
 static uint64_t frames_now(void) { return __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED); }
 
+// reactive_mask is off itself, as vk_reactive_mode last read it: not ab in an A block of DKB_AB, where the mask comes
+// back with the next B block.
+static int setting_off;
+
 int vk_reactive_mode(void) {
     static uint64_t seen = ~0ull;
     static int mode;
     uint64_t f = frames_now();
     if (f != seen) {   // once a frame: the menu or a DKB_AB block may change it
         const char *v = cfg_value("DKB_REACTIVE_MASK");
-        mode = !strcmp(v, "on") ? 1 : !strcmp(v, "view") ? 2 : !strcmp(v, "ab") ? rt_ab() : 0;
+        const int ab = !strcmp(v, "ab");
+        mode = !strcmp(v, "on") ? 1 : !strcmp(v, "view") ? 2 : ab ? rt_ab() : 0;
+        setting_off = !mode && !ab;
         seen = f;
     }
     return R.tried && !R.ok ? 0 : mode;
@@ -145,6 +155,14 @@ static void drop(Img *t) {
 static void drop_all(void) {
     drop(&R.luma[0]), drop(&R.luma[1]), drop(&R.mask_img);
     R.w = R.h = 0, R.have = 0, R.laid_out = 0;
+}
+
+// The images go while the mask cannot be used, once the work recorded so far is done (drop_all); the next frame with
+// the mask makes them again and compares nothing.
+static void let_go(const char *why) {
+    if (!R.mask_img.image) return;
+    rt_log("reactive: %s: the %ux%u mask images let go; the next frame with the mask makes them again", why, R.w, R.h);
+    drop_all();
 }
 
 static int make_image(Img *t, VkFormat fmt, uint32_t w, uint32_t h) {
@@ -236,9 +254,20 @@ static int time_slot(uint64_t fence) {
 
 VkImageView vk_reactive_record(VkCommandBuffer cb, uint64_t fence, VkImageView color, VkFormat color_format,
                                const VkTemporalIn *t, uint32_t w, uint32_t h) {
-    if (!vk_reactive_mode() || (!R.tried && !init()) || !R.ok || !images(w, h)) return VK_NULL_HANDLE;
+    const uint64_t eval = ++R.evals;   // vk_fsr3.c vk_fsr3_record calls this at each evaluation, mask or not
+    if (!vk_reactive_mode()) {
+        if (setting_off) let_go("reactive_mask is off");
+        return VK_NULL_HANDLE;
+    }
+    if ((!R.tried && !init()) || !R.ok || !images(w, h)) return VK_NULL_HANDLE;
     const uint32_t cur = R.cur ^ 1u, prev = R.cur;
-    const int valid = R.have && !t->reset && frames_now() - R.frame <= 2;
+    // The luma compared must have been kept at the evaluation just before this one: the motion vectors lead back to
+    // that evaluation's camera (vk_dlss.c vk_temporal_inputs, vk_temporal_done), and reset is set when there is none
+    // (a frame without a scene just before, a gap of more than two presented frames). An evaluation with the mask off
+    // in between (the setting off for a frame, an A block of ab) kept no luma. Evaluations are counted, not presented
+    // frames (gfx_counters.frames): a presented frame without an evaluation (no upscale dispatch of the game's, a size
+    // left to the game's upscaler) moves the frame count on, and the vectors still lead to the last evaluation.
+    const int valid = R.have && !t->reset && R.kept == eval - 1;
     const MaskPush pc = {{(int32_t)w, (int32_t)h}, {t->jx, t->jy}, {R.jx, R.jy}, MASK_LO, MASK_HI,
                          valid | linear_format(color_format) << 1};
     const int slot = time_slot(fence);
@@ -268,7 +297,7 @@ VkImageView vk_reactive_record(VkCommandBuffer cb, uint64_t fence, VkImageView c
     run(cb, &R.mask, MASK_BINDS,
         (VkImageView[]){color, t->mv, R.luma[prev].view, R.luma[cur].view, R.mask_img.view}, 5, &pc, sizeof pc, w, h);
     if (slot >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, R.qp, 2 * (uint32_t)slot + 1);
-    R.cur = cur, R.have = 1, R.frame = frames_now(), R.jx = t->jx, R.jy = t->jy;
+    R.cur = cur, R.have = 1, R.kept = eval, R.jx = t->jx, R.jy = t->jy;
     if (++R.runs == 1 || R.runs % 1800 == 0) {
         rt_log("reactive: %llu frames with the mask, %ux%u, colour format %d (%s); mask pass %.3f ms of GPU time a "
                "frame (%llu timed)", (unsigned long long)R.runs, w, h, (int)color_format,
@@ -285,7 +314,9 @@ void vk_reactive_show(VkCommandBuffer cb, VkImageView picture, VkImageView out, 
 }
 
 void vk_reactive_idle_release(void) {
-    if (R.mask_img.image) drop_all();
+    char why[64];
+    snprintf(why, sizeof why, "FSR 3.1 not used for %u frames", TEMPORAL_IDLE_FRAMES);
+    let_go(why);
 }
 
 void vk_reactive_release(void) {   // device idle

@@ -120,6 +120,9 @@ With `off` nothing of it is made or run. `dkb.log` has a `reactive:` line at the
 pass's GPU time (0.02 ms a frame at 1280x720 on a Radeon RX 7900 XTX with RADV). Only FSR 3.1 takes it: the Linux FSR 4
 library tried (fsr4-vk 4.1.1) showed no visible change with either mask forced to 1 and rejects a dispatch with both,
 and DLSS was not tried.
+The mask's images (about 5 bytes a render pixel) go when `reactive_mask` is set to `off` while FSR 3.1 runs, and when
+FSR 3.1 lets its own images go after 120 frames without being chosen (DLSS, FSR 4 or no temporal upscaler), each time
+with a `reactive: ...: the WxH mask images let go` line; the next frame with the mask makes them again.
 
 ## Fetching `nvngx_dlss.dll` and `nvngx_dlssg.dll` with the setup
 

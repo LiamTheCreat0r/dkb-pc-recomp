@@ -17,9 +17,12 @@
 // is taken: what moved differs in both. The luma is the picture's perceptual value; a float or sRGB-decoded colour
 // format is taken to it by a square root.
 //
-// FSR 3.1 has a test of its own of the same kind (the shading change, ffx_fsr3upscaler_shading_change_pyramid.h), but
-// it multiplies a mean signed difference by the mean sign over each area, which keeps a change of lighting and cancels
-// a moving edge (brighter on one side, darker on the other): a moving character passes it unseen.
+// FSR 3.1 has a test of its own of the same kind, the shading change (AMD FidelityFX SDK,
+// sdk/include/FidelityFX/gpu/fsr3upscaler/: ffx_fsr3upscaler_shading_change_pyramid.h SpdLoadSourceImage, whose signed
+// difference and sign the pyramid averages over each area, and ffx_fsr3upscaler_shading_change.h
+// ComputeShadingChangeLuma). It multiplies a mean signed difference by the mean sign over each area, which keeps a
+// change of lighting and cancels a moving edge (brighter on one side, darker on the other): a moving character passes
+// it unseen.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform texture2D color;       // this frame's scene colour, jittered, at the render size
 layout(binding = 1) uniform texture2D motion;      // camera motion in render pixels: previous position minus this one
@@ -33,10 +36,17 @@ layout(push_constant) uniform P {
     int flags;                  // 1: the last frame's luma is there, 2: the colour is linear
 } pc;
 
+// One pixel's luma, 0 to 1 and perceptual. A float colour is linear and may exceed 1 (the scene's is RGBA16F), while lo
+// and hi are set for values from 0 to 1: past 1 the square root goes on growing, so the differences of a bright area
+// grow with its brightness and pass them more easily, and an infinite colour gives an infinite luma. So the linear
+// luma is taken to [0, 1] before the square root by comparisons, which are false for NaN: a NaN (from a NaN channel,
+// which the max above may pass on) becomes 0 instead of depending on which operand min or max returns for it, which
+// GLSL.std.450 FMin and FMax leave undefined. A gamma-encoded colour is perceptual already and keeps its min.
 float luma1(ivec2 q) {
     const vec3 c = max(texelFetch(color, clamp(q, ivec2(0), pc.size - 1), 0).rgb, vec3(0.0));
     const float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    return (pc.flags & 2) != 0 ? sqrt(l) : min(l, 1.0);
+    if ((pc.flags & 2) == 0) return min(l, 1.0);
+    return sqrt(l > 0.0 ? (l < 1.0 ? l : 1.0) : 0.0);
 }
 
 float prev(ivec2 q) { return texelFetch(prev_luma, clamp(q, ivec2(0), pc.size - 1), 0).r; }
