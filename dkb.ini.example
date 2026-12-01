@@ -387,7 +387,7 @@
 # rumble_triggers = 0
 # HD rumble (Switch Pro Controller / Joy-Con): auto uses it on genuine pads, off (the default) sends plain rumble; several third-party Switch Pro pads broke with it (#363, #383).
 # rumble_hd = off
-# Detailed haptics through RenHDrum (DualSense, Switch Pro, Xbox pads) on Windows: auto uses renhdrum.dll when it sits next to dkb.exe (RenHDrum 0.5;
+# Detailed haptics through RenHDrum (DualSense, Switch Pro, Xbox pads) on Windows: auto uses renhdrum.dll when it sits next to dkb.exe (RenHDrum 0.7.0;
 # setup downloads it), off (the default) never loads it. Off by default because it reaches every pad, third-party ones too.
 # It sends HD packets to any 057E:2009 pad regardless of rumble_hd; a third-party Switch Pro pad that drops with rumble_hd = auto will do the same, set renhdrum = off.
 # renhdrum = off

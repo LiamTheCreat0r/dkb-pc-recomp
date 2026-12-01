@@ -11,13 +11,13 @@ from pathlib import Path
 
 from .fsr4 import FetchError, _get, _sha256
 
-TAG = 'v0.5.0'
+TAG = 'v0.7.0'
 RELEASE = 'https://github.com/trzz1214/RenHDrum/releases/download/' + TAG + '/'
 RAW = 'https://raw.githubusercontent.com/trzz1214/RenHDrum/' + TAG + '/'
 # (url, name in the install folder, size, SHA-256)
 FILES = (
-    (RELEASE + 'renhdrum.dll', 'renhdrum.dll', 823808,
-     'c6859c17ad0f9f689ffa00028ab0066454d199c25a98e3fb68f136d1d0049669'),
+    (RELEASE + 'renhdrum.dll', 'renhdrum.dll', 992256,
+     '22c2adb5139f398fb14a3ea194a813a288ee49f0fdde98a08e1deec79487ad59'),
     (RAW + 'LICENSE-MIT', 'RenHDrum-LICENSE-MIT', 1067,
      'c5da914f2cab69c1719b4729f9a8af6db1dda3a721589846d3f06ec0703e9baf'),
     (RAW + 'LICENSE-APACHE', 'RenHDrum-LICENSE-APACHE', 11340,
