@@ -1,0 +1,64 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// The reactive mask for FSR 3.1 (runtime/vk_reactive.c, reactive_mask = on|view|ab). The temporal upscalers get
+// camera-only motion vectors (shaders/dlss_mv.comp): what moves on its own, such as a character turning its head while
+// the camera is still, is given the motion of the camera, and the history the upscaler fetches there shows the old
+// pose. Such a pixel has a tell: this frame's picture does not match the last frame's at the place the camera-only
+// vector points to. This pass measures that mismatch for every pixel at the render size and writes it as a mask the
+// upscaler is told to trust its history less by.
+//
+// The frames are jittered (a different sub-pixel offset each frame, vk_dlss.c next_jitter), so the last frame's luma
+// is sampled where the surface was drawn then: this pixel's centre minus this frame's jitter is the surface's
+// unjittered position, the motion vector takes it to last frame's, and last frame's jitter to the pixel that showed it.
+// A point-sampled picture resampled at a sub-pixel offset differs from the true one on edges and fine detail, so the
+// luma compared is blurred first (a 3x3 binomial filter), which keeps an edge that moved and takes most of that
+// aliasing away. A pattern fixed to the screen's pixels (the ordered dither the game fades surfaces near the camera
+// with) matches the same pixel of the last frame instead of the jittered place, so the smaller of the two differences
+// is taken: what moved differs in both. The luma is the picture's perceptual value; a float or sRGB-decoded colour
+// format is taken to it by a square root.
+//
+// FSR 3.1 has a test of its own of the same kind (the shading change, ffx_fsr3upscaler_shading_change_pyramid.h), but
+// it multiplies a mean signed difference by the mean sign over each area, which keeps a change of lighting and cancels
+// a moving edge (brighter on one side, darker on the other): a moving character passes it unseen.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D color;       // this frame's scene colour, jittered, at the render size
+layout(binding = 1) uniform texture2D motion;      // camera motion in render pixels: previous position minus this one
+layout(binding = 2) uniform texture2D prev_luma;   // the last frame's blurred luma, as binding 3 wrote it then
+layout(binding = 3, r16f) uniform writeonly image2D luma_out;
+layout(binding = 4, r8) uniform writeonly image2D mask_out;
+layout(push_constant) uniform P {
+    ivec2 size;
+    vec2 jitter, prev_jitter;   // render pixels, the viewport offsets of this frame's and the last frame's scene
+    float lo, hi;               // a difference of lo (luma, 0..1) or less is 0, of hi or more is 1
+    int flags;                  // 1: the last frame's luma is there, 2: the colour is linear
+} pc;
+
+float luma1(ivec2 q) {
+    const vec3 c = max(texelFetch(color, clamp(q, ivec2(0), pc.size - 1), 0).rgb, vec3(0.0));
+    const float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return (pc.flags & 2) != 0 ? sqrt(l) : min(l, 1.0);
+}
+
+float prev(ivec2 q) { return texelFetch(prev_luma, clamp(q, ivec2(0), pc.size - 1), 0).r; }
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    float lc = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) lc += luma1(p + ivec2(x, y)) * float((2 - abs(x)) * (2 - abs(y)));
+    lc /= 16.0;
+    imageStore(luma_out, p, vec4(lc));
+    float k = 0.0;
+    const vec2 c = vec2(p) + 0.5 - pc.jitter + texelFetch(motion, p, 0).xy + pc.prev_jitter;
+    // Nothing to compare on a first frame or where the surface was off the screen (the upscaler starts afresh there).
+    if ((pc.flags & 1) != 0 && all(greaterThanEqual(c, vec2(0.0))) && all(lessThanEqual(c, vec2(pc.size)))) {
+        const vec2 b = c - 0.5, f = fract(b);
+        const ivec2 i = ivec2(floor(b));
+        const float last = mix(mix(prev(i), prev(i + ivec2(1, 0)), f.x),
+                               mix(prev(i + ivec2(0, 1)), prev(i + ivec2(1, 1)), f.x), f.y);
+        const float d = min(abs(lc - last), abs(lc - prev(p)));
+        k = clamp((d - pc.lo) / (pc.hi - pc.lo), 0.0, 1.0);
+    }
+    imageStore(mask_out, p, vec4(k));
+}

@@ -696,6 +696,21 @@ typedef struct {
 } VkTemporalIn;
 int vk_temporal_inputs(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int fresh, VkTemporalIn *t);
 void vk_temporal_done(const VkTemporalIn *t, uint32_t w, uint32_t h, uint32_t ow);
+// The reactive mask for FSR 3.1 (vk_reactive.c, reactive_mask = on|view|ab, off by default, #580): where this
+// frame's picture does not match the last frame's at the place the camera-only vectors point to, something moved on
+// its own. vk_reactive_mode: 0 off, 1 on, 2 view (read once a frame; ab is 1 in the B blocks of DKB_AB, else 0).
+// vk_reactive_record: the mask of this frame's colour (a sampled view of w x h in GENERAL, of format color_format) and
+// inputs t (after vk_temporal_inputs, with t->temporal set), recorded into cb; fence is the value its submission
+// signals. The mask's view (R8 UNORM, w x h, GENERAL, 0 to 1), or NULL when the setting is off or the pass could not be
+// made (nothing recorded then). vk_reactive_show (view): the picture (a sampled view of ow x oh) in grey with the last
+// recorded mask over it in red into out (a storage view). vk_reactive_idle_release: the images go (no temporal upscaler
+// chosen); vk_reactive_release: everything, device idle.
+int vk_reactive_mode(void);
+VkImageView vk_reactive_record(VkCommandBuffer cb, uint64_t fence, VkImageView color, VkFormat color_format,
+                               const VkTemporalIn *t, uint32_t w, uint32_t h);
+void vk_reactive_show(VkCommandBuffer cb, VkImageView picture, VkImageView out, uint32_t ow, uint32_t oh);
+void vk_reactive_idle_release(void);
+void vk_reactive_release(void);
 // AMD FSR 3.1 frame interpolation (vk_fsr3fi.c, frame_gen_by = fsr3), over the inputs above. vk_fsr3fi_wanted: the
 // setting asks for it and the device can run it. vk_fsr3fi_note: vk_temporal_done's hand-over of this frame's inputs
 // (w x h: the render size) for the frame's present. vk_fsr3fi_take: the inputs noted since the last take, once

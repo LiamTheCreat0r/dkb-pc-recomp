@@ -968,6 +968,7 @@ static void dlss_idle_release(uint64_t fence) { (void)fence; }
 static void inputs_idle_release(void) {
     vk_fsr3fi_note(NULL, 0, 0);
     drop_inputs();
+    vk_reactive_idle_release();
     rt_log("temporal: no upscaler chosen for %u frames: the motion-vector and depth images let go; the next upscale "
            "makes them again", TEMPORAL_IDLE_FRAMES);
 }
@@ -1004,6 +1005,7 @@ void vk_dlss_release(void) {   // device idle
         if (F.mv) vmaDestroyImage(c->vma, F.mv, F.mv_a);
         if (F.depth) vmaDestroyImage(c->vma, F.depth, F.depth_a);
         mv_release(c->device);
+        vk_reactive_release();   // the reactive mask is made from these inputs
 #ifdef _WIN32
         if (params && ngx_destroy) ngx_destroy(params);
         unsigned left;

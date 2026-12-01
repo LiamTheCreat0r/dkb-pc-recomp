@@ -499,8 +499,11 @@ static float frame_seconds(void) {
 }
 
 // Records one evaluation into G.output: colour, the scene depth and the motion vectors at the render size in, the picture
-// at the upscale size out. t: this frame's inputs (vk_temporal_inputs), slot: the constants' ring slot.
-static void evaluate(VkCommandBuffer cb, VkImageView color, const VkTemporalIn *t, const float dtv[4], unsigned slot) {
+// at the upscale size out. t: this frame's inputs (vk_temporal_inputs), slot: the constants' ring slot. tc: the
+// reactive mask (vk_reactive.c) for the transparency-and-composition input, or NULL for the 1x1 zero the SDK's dispatch
+// binds when the application gives none.
+static void evaluate(VkCommandBuffer cb, VkImageView color, const VkTemporalIn *t, const float dtv[4], unsigned slot,
+                     VkImageView tc) {
     const int32_t rw = (int32_t)G.rw, rh = (int32_t)G.rh, uw = (int32_t)G.uw, uh = (int32_t)G.uh;
     const int first = G.first, reset = t->reset || first;
     G.first = 0;
@@ -635,10 +638,17 @@ static void evaluate(VkCommandBuffer cb, VkImageView color, const VkTemporalIn *
                 MIP(3), MIP(4), MIP(5), cb_fsr, cb_spd},
         spd_x, spd_y);
     run(cb, P_SHADING_CHANGE, (Res[]){V(G.spd_mips), V(G.shading_change), cb_fsr}, groups(rw / 2, 8), groups(rh / 2, 8));
+    // The transparency-and-composition input joins FSR's own motion divergence (the larger of the two), which tightens
+    // the clamp of the history to this frame's neighbourhood and ends the history's locks there, and FSR's luminance
+    // instability term is dropped (ffx_fsr3upscaler_prepare_reactivity.h PrepareReactivity,
+    // ffx_fsr3upscaler_accumulate.h RectifyHistory and UpdateLockStatus, ffx_fsr3upscaler_luma_instability.h). The
+    // reactive input stays at zero: it joins FSR's shading change, which takes the accumulated history away, and in
+    // the scene of #580 the reactive mask there brought back stair-stepped edges on the moving faces.
+    const Res mask_tc = tc ? (Res){.view = tc} : V(G.default_reactive);
     run(cb, P_PREPARE_REACTIVITY,
         (Res[]){V(G.previous_nearest_depth), V(G.dilated_motion_vectors), V(G.dilated_depth), V(G.default_reactive),
-                V(G.default_reactive), V(G.accumulation[p]), V(G.shading_change), cur_luma, exposure,
-                V(G.dilated_reactive_masks), V(G.new_locks), V(G.accumulation[q]), cb_fsr},
+                mask_tc, V(G.accumulation[p]), V(G.shading_change), cur_luma, exposure, V(G.dilated_reactive_masks),
+                V(G.new_locks), V(G.accumulation[q]), cb_fsr},
         groups(rw, 8), groups(rh, 8));
     run(cb, P_LUMA_INSTABILITY,
         (Res[]){exposure, V(G.dilated_reactive_masks), V(G.dilated_motion_vectors), V(G.frame_info), V(G.luma_history[p]),
@@ -747,8 +757,12 @@ int vk_fsr3_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
         G.spatial++;
         return bound ? -1 : 0;
     }
-    evaluate(cb, iv, &t, dtv, (unsigned)slot);
-    vk_fsr3_io_out(cb, G.output.view, ov, ow, oh);   // FSR's picture into the game's output image
+    const VkImageView mask = vk_reactive_record(cb, fence, iv, in->format, &t, w, h);   // NULL: reactive_mask is off
+    evaluate(cb, iv, &t, dtv, (unsigned)slot, mask);
+    if (mask && vk_reactive_mode() == 2)
+        vk_reactive_show(cb, G.output.view, ov, ow, oh);   // the mask over FSR's picture in its place
+    else
+        vk_fsr3_io_out(cb, G.output.view, ov, ow, oh);   // FSR's picture into the game's output image
     vk_defer_view(iv), vk_defer_view(ov);
     vk_temporal_done(&t, w, h, ow);
     vk_fsr3fi_note_picture(cb, out);   // the picture before the game's HUD, for AMD's frame interpolation

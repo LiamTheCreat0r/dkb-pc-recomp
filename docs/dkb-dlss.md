@@ -104,6 +104,23 @@ for a forward depth). A frame without a scene at the input size, or an unsupport
 upscaler; `dkb.log` gets `fsr3:` lines (the passes ready, the sizes, a summary every 1800 frames, and
 `fsr3: N frames, T temporal, R resets` at exit). RCAS is not used. The temporal inputs do not depend on NGX, so `fsr3` also builds and runs off Windows; only DLSS is Windows-only.
 
+### The reactive mask (`reactive_mask`, issue #580)
+
+The motion vectors are the camera's only, so a character that moves while the camera is still (a face turning, a
+mouth talking) gets the vector of no motion, FSR keeps its old pose in the history, and the face ghosts or smears.
+`reactive_mask = on` (`DKB_REACTIVE_MASK`, `off|on|view|ab`, read each frame, `off` by default) adds one compute pass at
+the render size before the upscale (`runtime/vk_reactive.c`, `runtime/shaders/reactive_mask.comp`): it compares this
+frame's blurred luma with the last frame's at the place the camera-only vector points to (and at the same pixel, which
+an ordered dither fixed to the screen matches), and marks where neither matches. FSR 3.1 takes the mask as its
+transparency-and-composition mask, which tightens the clamp of the history to the current neighbourhood and ends its
+locks there; the reactive input, which throws the history away, stays unused, as in the scene of #580 it brought
+stair-stepped edges back on the moving faces. `view` shows the mask in red over the picture in grey instead of the
+picture; `ab` turns the mask on in the B blocks of `DKB_AB` only, to compare both at nearly the same moment of one run.
+With `off` nothing of it is made or run. `dkb.log` has a `reactive:` line at the first frame and every 1800 with the
+pass's GPU time (0.02 ms a frame at 1280x720 on a Radeon RX 7900 XTX with RADV). Only FSR 3.1 takes it: the Linux FSR 4
+library tried (fsr4-vk 4.1.1) showed no visible change with either mask forced to 1 and rejects a dispatch with both,
+and DLSS was not tried.
+
 ## Fetching `nvngx_dlss.dll` and `nvngx_dlssg.dll` with the setup
 
 Tick "Download NVIDIA DLSS from NVIDIA" in the Bananza setup window (or run `python -m installer ... --dlss accept`; NVIDIA RTX only,
