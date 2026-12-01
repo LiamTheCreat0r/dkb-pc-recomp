@@ -144,7 +144,10 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
 // Sharpness setting; records one dispatch, the caller orders it; 0 when the passes are not available.
 int vk_fsr_rcas(VkCommandBuffer cb, VkImageView in, VkImageView out, uint32_t w, uint32_t h, int sharp);
 void vk_fsr_idle(void);      // the picture skips the pass: its images go back
-void vk_fsr_release(void);   // before the device goes away
+// before the device goes away: the pass's images and views (the passes stay, see vk_fsr_destroy)
+void vk_fsr_release(void);
+// the device teardown, after the replay is drained and the device idle: the passes too
+void vk_fsr_destroy(void);
 // SMAA on the present (vk_smaa.c): with DKB_SMAA = low|medium|high, records SMAA of the rectangle to {x, y, w, h} of the
 // swapchain image dst, which is in TRANSFER_DST and holds the scaled picture, and leaves it there; 0 = nothing recorded.
 int vk_smaa_record(VkCommandBuffer cb, VkImage dst, const int to[4]);

@@ -638,6 +638,7 @@ static void destroy_all(void) {
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
     if (g_vk.device) vk_clear_shutdown(g_vk.device);
     if (g_vk.device) vk_dlss_release();
+    if (g_vk.device) vk_fsr_destroy();   // the window scaling's passes, which FSR 3.1's RCAS shares (vk_fsr.c)
     if (g_vk.device) vk_fsr3_release();
     if (g_vk.device) vk_fsr4_release();
     if (g_vk.device) vk_objmv_release();   // DKB_OBJMV's motion pass

@@ -57,11 +57,14 @@ static struct {
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     int logged;                    // the last result logged (vk_fsr_record)
 } F;
-// init_lock guards F's passes: init, which runs once from the present's thread (vk_fsr_record) or the replay thread
-// (vk_fsr_rcas, for FSR 3.1), vk_fsr_rcas's reads of F and its recording, and vk_fsr_release. The replay thread records
-// RCAS for FSR 3.1 while the present can release at exit, so the release waits for a recording in progress and the
-// passes are not made again afterwards (released, set once, never cleared: the release is at shutdown only). The lock
-// is a leaf: nothing inside takes another one (bind_pass records through rec_push, which only waits for the ring).
+// init_lock guards F's passes: their creation (init, which runs once from the present's thread, vk_fsr_record, or the
+// replay thread, vk_fsr_rcas for FSR 3.1), vk_fsr_rcas's reads of F while it queues its packets, and the two releases.
+// It does not cover the packets' recording or submission: the replay thread queues RCAS for FSR 3.1 while the present
+// can release at exit, so vk_fsr_release frees only the present's own images and views and the passes themselves go in
+// vk_fsr_destroy, from vk_device.c destroy_all after vk_backend_shutdown's replay_drain(DR_FINISH) and
+// vkDeviceWaitIdle, when no part recorded with them is still on its way. After that they are not made again (released,
+// set once and never cleared). The lock is a leaf: nothing inside takes another one (bind_pass records through
+// rec_push, which only waits for the ring).
 static PlatMutex init_lock = PLAT_MUTEX_INIT;
 static int released;
 
@@ -308,9 +311,10 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
 // reads and writes. sharp is 1..100 as the Sharpness setting (100 sharpens most), mapped to RCAS's stops as
 // vk_fsr_record maps it: (100 - sharp) / 50, so 100 is 0 stops and 1 is 1.98 stops. Records a dispatch and nothing else
 // (the caller adds the barrier that orders the next reader after it); 0 when the passes are not available (or are
-// released at exit). The first call makes the passes. Used by vk_fsr3.c vk_fsr3_record (the setting fsr3_sharpness).
+// destroyed at the device teardown, vk_fsr_destroy). The first call makes the passes; init_lock is held while the
+// packets are queued, not until they are recorded. Used by vk_fsr3.c vk_fsr3_record (the setting fsr3_sharpness).
 int vk_fsr_rcas(VkCommandBuffer cb, VkImageView in, VkImageView out, uint32_t w, uint32_t h, int sharp) {
-    plat_mutex_lock(&init_lock);   // held through the recording: vk_fsr_release must not tear F down meanwhile
+    plat_mutex_lock(&init_lock);   // held while the packets are queued, so that F is not read during vk_fsr_destroy
     if (!ensure_locked(vk_ctx())) {
         plat_mutex_unlock(&init_lock);
         return 0;
@@ -333,24 +337,39 @@ void vk_fsr_idle(void) {
     free_images(c);
 }
 
+// The present's release (vk_present_release, at exit too): the pass's own images and the source views only. The passes,
+// the sampler and the layouts stay for FSR 3.1's RCAS on the replay thread until vk_fsr_destroy.
 void vk_fsr_release(void) {
     VkCtx *c = vk_ctx();
     plat_mutex_lock(&init_lock);
-    released = 1;   // first: ensure_locked makes no passes after this
-    if (!c || !F.tried) {
-        plat_mutex_unlock(&init_lock);
-        return;
+    if (c && F.tried) {
+        free_images(c);
+        for (int i = 0; i < SLOTS; i++) {
+            if (F.src_view[i]) vkDestroyImageView(c->device, F.src_view[i], NULL);
+            F.src_view[i] = VK_NULL_HANDLE;
+        }
     }
-    free_images(c);
-    for (int i = 0; i < SLOTS; i++)
-        if (F.src_view[i]) vkDestroyImageView(c->device, F.src_view[i], NULL);
-    if (F.easu) vkDestroyPipeline(c->device, F.easu, NULL);
-    if (F.rcas) vkDestroyPipeline(c->device, F.rcas, NULL);
-    if (F.win) vkDestroyPipeline(c->device, F.win, NULL);
-    if (F.win_pq) vkDestroyPipeline(c->device, F.win_pq, NULL);
-    if (F.sampler) vkDestroySampler(c->device, F.sampler, NULL);
-    if (F.layout) vkDestroyPipelineLayout(c->device, F.layout, NULL);
-    if (F.dsl) vkDestroyDescriptorSetLayout(c->device, F.dsl, NULL);
-    memset(&F, 0, sizeof F);
+    plat_mutex_unlock(&init_lock);
+}
+
+// The device teardown (vk_device.c destroy_all), after the replay is drained and the device is idle: everything, the
+// passes included, and no pass is made again. What vk_fsr_release freed is skipped.
+void vk_fsr_destroy(void) {
+    VkCtx *c = vk_ctx();
+    plat_mutex_lock(&init_lock);
+    released = 1;
+    if (c && F.tried) {
+        free_images(c);
+        for (int i = 0; i < SLOTS; i++)
+            if (F.src_view[i]) vkDestroyImageView(c->device, F.src_view[i], NULL);
+        if (F.easu) vkDestroyPipeline(c->device, F.easu, NULL);
+        if (F.rcas) vkDestroyPipeline(c->device, F.rcas, NULL);
+        if (F.win) vkDestroyPipeline(c->device, F.win, NULL);
+        if (F.win_pq) vkDestroyPipeline(c->device, F.win_pq, NULL);
+        if (F.sampler) vkDestroySampler(c->device, F.sampler, NULL);
+        if (F.layout) vkDestroyPipelineLayout(c->device, F.layout, NULL);
+        if (F.dsl) vkDestroyDescriptorSetLayout(c->device, F.dsl, NULL);
+        memset(&F, 0, sizeof F);
+    }
     plat_mutex_unlock(&init_lock);
 }
