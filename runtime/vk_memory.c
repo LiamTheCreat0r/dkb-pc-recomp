@@ -2352,15 +2352,24 @@ void vk_gpu_written_many(const VkGpuWrite *in, int n) {
     pool_lock_shared();
     plat_mutex_lock(&shadow_lock);
     // Which bytes are copied now (cp) and which pages are sealed (seal, ascending as w is).
-    PoolRec *r = NULL;
+    const pidx_ent *entry = NULL;
+    uintptr_t cached_hi = 0;
     uint32_t now = lazy ? (uint32_t)plat_now_ms() : 0;
     if (lazy) plat_mutex_lock(&wb_lock);
     for (int i = 0; i < m; i++) {
         uint64_t a = w[i][0], b = w[i][1];
-        if (!r || a < r->import_lo || b > r->import_hi) {   // sorted: the last pool usually holds the next range
-            const pidx_ent *e = pidx_find(&pool_index, a, b - a);
-            r = e ? e->buf : NULL;
+        // A shadow can include part of a neighbour's page. Cache the index entry's exact guest range only if
+        // no other pool overlaps it, so another range can never pick a different backing inside those bounds.
+        if (!entry || a < entry->lo || b > cached_hi) {
+            entry = pidx_find(&pool_index, a, b - a);
+            cached_hi = 0;
+            if (entry) {
+                int i = (int)(entry - pool_index.e);
+                if ((i == 0 || pool_index.maxhi[i - 1] <= entry->lo) &&
+                    (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= entry->hi)) cached_hi = entry->hi;
+            }
         }
+        const PoolRec *r = entry ? entry->buf : NULL;
         if (!r || !r->smap || a < r->import_lo || b > r->import_hi) continue;
         const uint8_t *src = r->smap + (a - r->import_lo);
         if (!w[i][2]) {
