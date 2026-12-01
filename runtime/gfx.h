@@ -223,6 +223,11 @@ typedef struct {
     const GfxExecFrame *(*exec_frame)(void);   // the replay counters; they grow until the back end's frame log resets them
     int  (*device_text)(char *buf, size_t n);  // the system info's GPU and driver lines; 0 while there is no device
     void (*dump_request)(void);     // F9 in the game window: the frame dump of DKB_DUMP=key
+    // A back end that replays submissions on a thread of its own (mtl_backend.m; the Vulkan back end answers for
+    // itself in vk_backend.c): replay_async 1 when submissions are queued for that thread, replayed_submits the newest
+    // submit number (nvn_submit_count) replayed. NULL: the replay runs on the submitting thread.
+    int (*replay_async)(void);
+    uint64_t (*replayed_submits)(void);
 } GfxBackend;
 extern const GfxBackend gfx_null_backend, gfx_vulkan_backend;
 #ifdef __APPLE__

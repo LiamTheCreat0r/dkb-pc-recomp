@@ -218,12 +218,18 @@ int vk_replay_async(void) {
     return on;
 }
 
-// The front end's view (nvn_api_core.c, nvn_api_cmd.c): replay is asynchronous only on this back end.
-int gfx_replay_async(void) { return gfx_backend() == &gfx_vulkan_backend && vk_replay_async(); }
+// The front end's view (nvn_api_core.c, nvn_api_cmd.c): this back end's DKB_REPLAY_ASYNC, or what another back end's
+// GfxBackend.replay_async answers (the Metal back end, mtl_backend.m).
+int gfx_replay_async(void) {
+    const GfxBackend *b = gfx_backend();
+    if (b == &gfx_vulkan_backend) return vk_replay_async();
+    return b->replay_async && b->replay_async();
+}
 
 // The newest submit number (nvn_submit_count) whose replay is done: recording copies it used may be freed.
 uint64_t gfx_replayed_submits(void) {
     if (!gfx_replay_async()) return nvn_submit_count();
+    if (gfx_backend() != &gfx_vulkan_backend) return gfx_backend()->replayed_submits();
     plat_mutex_lock_shared(&rl);
     uint64_t v = r_submit_done;
     plat_mutex_unlock_shared(&rl);

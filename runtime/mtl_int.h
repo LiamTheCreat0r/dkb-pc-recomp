@@ -180,6 +180,7 @@ uint64_t mtl_exec_submit(const uint64_t *handles, int n, uint64_t submitted_tick
 int mtl_exec_fence_wait(uint64_t value, uint64_t timeout_ns);
 uint64_t mtl_exec_fence_done(void);
 uint64_t mtl_exec_fence_issued(void);
+uint64_t mtl_exec_fence_reserve(void);   // the next submission's value, handed out at enqueue (mtl_backend.m)
 void mtl_exec_finish(void);
 id<MTLTexture> mtl_texture_present_view(MtlTex *e);   // what the present draws: 2D, first level, sRGB read as plain
 void mtl_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *rows, uint64_t row, uint64_t img,

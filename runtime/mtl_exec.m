@@ -2304,10 +2304,24 @@ uint64_t mtl_exec_fence_done(void) {
     return v;
 }
 
+// The asynchronous replay (mtl_backend.m) hands out each submission's value when it queues it; the replay signals
+// them in that order. g_reserved: values handed out, under g_reserve_lock (the queue's lock is held around it too).
+static PlatMutex g_reserve_lock = PLAT_MUTEX_INIT;
+static uint64_t g_reserved;
+uint64_t mtl_exec_fence_reserve(void) {
+    plat_mutex_lock(&g_reserve_lock);
+    uint64_t v = ++g_reserved;
+    plat_mutex_unlock(&g_reserve_lock);
+    return v;
+}
+
 uint64_t mtl_exec_fence_issued(void) {
     plat_mutex_lock(&g_lock);
     uint64_t v = g_submitted;
     plat_mutex_unlock(&g_lock);
+    plat_mutex_lock(&g_reserve_lock);
+    if (g_reserved > v) v = g_reserved;
+    plat_mutex_unlock(&g_reserve_lock);
     return v;
 }
 
