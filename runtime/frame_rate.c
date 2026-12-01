@@ -14,7 +14,7 @@
 // (slower frames slow the game down, as on the console), no lower bound, so a higher frame-rate cap only changes the
 // pacer (frame_step_cap_ns, DKB_FPS_LIMIT). The set cloth gives hair and cloth the same clock and needs realtime.
 //
-// The sample is the display time the pacer gives each present (nvnQueuePresentTexture), so the step follows the
+// TotK samples the display time the pacer gives each present (nvnQueuePresentTexture), so the step follows the
 // frames as shown, pacing waits included. With the step on, the pacer ignores the game's interval and holds a frame
 // only to the frame limit (nvn_api_obj.c present_period): the controller's 2 or 3 vsyncs would only add latency. The
 // vsync event stays at 60 Hz whatever the limit: the game does not wait for it each frame (1.4.3 shows its title at 144
@@ -55,13 +55,16 @@
 
 static _Atomic uint64_t *step_word;   // patch page +0: ratio (low float), seconds (high float)
 static double step_now = STEP_FIRST_S;   // the step the patch page holds: what the game steps each frame
+static float step_min;   // Bananza's configured minimum dynamic step; zero with the ceiling off
+static double min_period_s, step_advance;   // the same period rounded to pacer ns; extra game time to repay
 static _Atomic uint32_t *step_interval;   // patch page +8: seconds * 60 (patches-v143.txt realtime)
 static _Atomic uint32_t *dkb_rate;   // Bananza controller: integer simulation frames per second
-static uint64_t last_ns;
+static uint64_t last_ns, last_phase_ns;
 static double samples[STEP_SAMPLES];
 static unsigned sample_count, sample_next;
 
 static void step_store(float seconds) {
+    if (seconds < step_min) seconds = step_min;   // a period rounded to ns can fall just below the guest's float
     step_now = seconds;
     float ratio = seconds * 30.0f, interval = seconds * 60.0f;
     uint32_t lo, hi, iv;
@@ -269,9 +272,8 @@ int frame_step_realtime(void) { return step_word != NULL; }
 // refresh rate of the window's monitor) or unlimited (no pacer wait: nvn_api_obj.c pace() treats the period 0 as
 // "present at once"; with DKB_VK_PRESENT=fifo the display still caps the rate). Unset, the older DKB_FPS60=0 still means 30. A limit of 30 switches the set
 // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
-// interval from the patched sites each frame. With the real-time step the pacer holds frames to the limit; above 60
-// only the pacer changes, as the step has no lower bound. Without it the game steps whole 60 Hz vsyncs and the pacer
-// follows the game's interval, so the limit stops at 60.
+// interval from the patched sites each frame. With the real-time step the pacer holds frames to the limit.
+// Without it the game steps whole 60 Hz vsyncs and the pacer follows the game's interval, so the limit stops at 60.
 #define LIMIT_MIN_HZ 30
 #define LIMIT_MAX_HZ 360
 #define LIMIT_NONE (-2)   // limit_hz for unlimited; 0 is display and -1 is "not read yet"
@@ -280,10 +282,8 @@ static unsigned limit_seen;
 static int limit_read;
 static int limit_hz = -1;   // 0: display; LIMIT_NONE: unlimited; -1 before the first read
 // Bananza with the real-time step: the highest frame rate the pacer allows, whatever the limit (DKB_REALTIME_MAX_FPS,
-// default 120, 0 for none). Above 120 fps the step falls under half a 60 Hz frame, and the 3.2.0 Emerald Rush challenge
-// levels then crash in the draw-record merge job (main+0xa68f80, #411: a record block freed while still linked); the
-// same levels play through at 120 fps and with a fixed 1/60 s step. Which game code breaks below 1/120 s is not found
-// yet, so the ceiling keeps every step at 1/120 s or longer instead of handing the game a shorter one.
+// default 120, 0 for none). Issue #411 reports a 3.2.0 Emerald Rush draw-record merge crash above 120 fps and
+// successful runs at 120 fps or with a fixed 1/60 s step. The cause of the crash is still unknown.
 static int rt_max_hz;
 
 static int limit_parse(void) {
@@ -308,9 +308,16 @@ static void frame_limit_live(void) {
     if (max_hz && max_hz < LIMIT_MIN_HZ) max_hz = LIMIT_MIN_HZ;
     int hz = limit_parse();
     if (hz == limit_hz && max_hz == rt_max_hz) return;
-    if (max_hz != rt_max_hz && step_word && !rt_game_version)
+    if (max_hz != rt_max_hz) {
+        step_min = max_hz && !fixed_step ? 1.0f / max_hz : 0.0f;
+        min_period_s = step_min ? round(1e9 / max_hz) * 1e-9 : 0;
+        step_advance = 0;
+        // A newly enabled ceiling applies even on the first present or through a loading gap that keeps the old step.
+        if (step_now < step_min) step_store(step_min);
+        sample_count = sample_next = 0;
         rt_log("frame rate: real-time step held to %d fps at most%s", max_hz,
                max_hz ? " (DKB_REALTIME_MAX_FPS; 0 lifts it, #411)" : ", no ceiling (DKB_REALTIME_MAX_FPS=0)");
+    }
     rt_max_hz = max_hz;
     limit_hz = hz;
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
@@ -462,15 +469,19 @@ static void world_clock(double game) {
     atomic_store_explicit(&world_us, w + (int64_t)(game * 1e6 + 0.5), memory_order_relaxed);
 }
 
-void frame_step_present(uint64_t display_ns, int interval) {
+void frame_step_present(uint64_t display_ns, uint64_t phase_ns, int interval) {
     frame_limit_live();
     if (!rt_game_version) dkb_native_aa_live();   // Bananza: native anti-aliasing follows the live Upscaler setting
     double step = 0, dt = last_ns ? (double)(display_ns - last_ns) * 1e-9 : 0;
     if (step_word && fixed_step) {
         step = STEP_FIRST_S;   // the patch page keeps the 1/60 s frame_step_init stored
     } else if (step_word && last_ns) {
-        if (dt > STEP_RESET_S || dt < 0.001) {
+        // After an almost full-period overrun the next display can be under 1 ms away even though the pacer
+        // advanced a whole slot. Keep that catch-up in the guarded average; a clock discontinuity still resets it.
+        int catchup = step_min && display_ns > last_ns && phase_ns > last_phase_ns && phase_ns - last_phase_ns >= 1000000;
+        if (dt > STEP_RESET_S || (dt < 0.001 && !catchup)) {
             sample_count = sample_next = 0;
+            step_advance = 0;
         } else {
             if (dt > STEP_MAX_S) dt = STEP_MAX_S;
             samples[sample_next++ % STEP_SAMPLES] = dt;
@@ -478,15 +489,23 @@ void frame_step_present(uint64_t display_ns, int interval) {
             double sum = 0;
             for (unsigned i = 0; i < sample_count; i++) sum += samples[i];
             step = sum / sample_count;
+            if (step_min) {
+                // A short average borrows time from a later longer step. Carry at most one period across ordinary
+                // frames, and use the nanosecond period so rounding on a steady pacer never accumulates debt.
+                step -= step_advance;
+                step_advance = fmin(min_period_s, fmax(0.0, min_period_s - step));
+                if (step < min_period_s) step = min_period_s;
+            }
             step_store((float)step);
         }
     }
     last_ns = display_ns;
+    last_phase_ns = phase_ns;
     // The game clock of untimed script lines: what the game stepped this frame, the patch page's step with the
     // real-time step (kept through a reset), whole vsyncs without it.
     double game = step_word ? step_now : (interval > 0 ? interval : 1) / 60.0;
     atomic_store_explicit(&game_us, atomic_load_explicit(&game_us, memory_order_relaxed) + (uint64_t)(game * 1e6 + 0.5),
                           memory_order_relaxed);
     world_clock(game);
-    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, step, interval);
+    if (rt_trace & RT_TRACE_PERF) speed_report(display_ns, step_min ? game : step, interval);
 }

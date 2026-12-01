@@ -11,7 +11,7 @@ No new frame-rate choices are added. Numeric caps in configuration accept 30
 through 360; this is an experimental range,
 not a claim that all rates or scenes have been validated.
 
-The host measures presentation intervals using the existing five-frame average.
+The host measures presentation intervals using a five-frame average.
 The Bananza controller receives a rounded FPS value, while seven clock producers
 receive the precise floating-point step. Their existing pause, time-scale and
 seconds-conversion logic remains in place. The maximum step is 1/15 second;
@@ -20,11 +20,14 @@ generation is added. CPU and GPU performance determine the achievable rate.
 
 With the real-time step the pacer holds Bananza to 120 FPS at most, whatever the
 limit (`DKB_REALTIME_MAX_FPS`, default 120; `0` lifts the ceiling, any other
-value from 30 sets it). Above 120 FPS the step falls under half a 60 Hz frame,
-and the 3.2.0 Emerald Rush challenge levels then crash in the draw-record merge
-job (`main+0xa68f80`, #411), while the same levels play through at 120 FPS and
-with a fixed 1/60 s step. The game code that breaks below 1/120 s is not found
-yet; the ceiling keeps every step at 1/120 s or longer until it is.
+value from 30 sets it). Issue #411 reports a 3.2.0 Emerald Rush crash in the
+draw-record merge job (`main+0xa68f80`) above 120 FPS and successful runs at
+120 FPS or with a fixed 1/60 s step. Its cause is still unknown.
+The default minimum dynamic step is 1/120 s. If a late present catches up and
+its five-frame average falls below the minimum, the simulation advances by
+the minimum and deducts the extra time from later, longer steps. With the
+ceiling off the simulation uses the display average directly. The fixed-step
+diagnostic still uses 1/60 s.
 
 The controller's `+0x40` field is its chosen present interval: the native path
 stores it at `1eadec`, computes `60 / interval`, and passes it through `1ead2c`
