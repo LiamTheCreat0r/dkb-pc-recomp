@@ -3,6 +3,20 @@
 Milestones of DKB Recomp, newest first. The plan they follow is [bananza-plan.md](bananza-plan.md); open work is in
 the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
 
+## 30 November 2026
+
+- **Merged on `bananza`**: mirror pre-snapshot batching (#588 by wbkepler, the 0.5.3 drops while smashing, #582), a
+  present-slot recovery after a failed submit (#589), the FSR 3.1 reactive mask, off by default (#594 by
+  roverdrubber), setup taking the base, update and DLC as separate `.nup` files (#583) and RenHDrum fetched by setup.
+- **Pacing wait on 4 logical processors** (aac22f9a). With the game held to 4 logical processors, the wait in
+  `nvnWindowAcquireTexture` planned 15.5 ms and came back after 32: its last yield handed the core to a busy game
+  thread for the rest of a quantum. The wait now spins its last 0.3 ms and runs above normal priority. Long waits in
+  35 s: 42 before, 1 after; 1% low 24-26 fps before, 26-27 after. The 34 ms frames that remain on the title screen
+  come from the game's whole-vsync steps.
+- **System memory** (3864ea94). The VMA headroom thread kept a spare 256 MiB block for each host-memory type in use as
+  well, about 512 MiB of pinned system memory on an RTX 5060 Ti. It now does so only for device-local heaps: working
+  set 5343 to 4826 MiB on a Groove Layer save, frame times unchanged.
+
 ## 24 November 2026
 
 - **Release 0.5.2** (a58af057): settings and files renamed from TOTK to DKB, draw merge on by default (#468), Switch

@@ -34,6 +34,10 @@ stalls and an opt-in low-spec profile. The [latest release](https://github.com/L
 `.nx` or folders) and updates in place with one click. It also has the setup zip, a Linux AppImage, and a
 macOS preview: [docs/installer.md](docs/installer.md).
 
+On `bananza` for the next release: fewer frame drops while smashing (#582, #588), FSR 3.1 reactive mask
+(`reactive_mask = on`, #594), separate base, update and DLC `.nup` files in setup (#583), steadier pacing on 4-thread
+CPUs and about 0.5 GB less system memory on discrete GPUs.
+
 New in 0.5.4:
 - RecompLauncher on Windows builds and starts the game (the setup gets its own temporary folder when `TEMP` is missing).
 - Replay threads on by default for discrete AMD GPUs under RADV (#570), and diagnostics for stalls and audio (#575, #576).
@@ -71,7 +75,6 @@ New in 0.5.0:
 The full list, with credits, is in the release notes. What still fails:
 
 - GPU hangs under RADV on Linux (#99, #122, #198, #204), and a driver fault on Intel Arc (#3).
-- Black shards where salt, acid or muck meets slime (#139, #266, #387, #439).
 - Guest crashes without a reproduction here (#126, #148), and a device loss on an RTX 5080 at B1000 (#336).
 - Hitches in the Resort and Tempest layers on 4 GB cards (#437; `preset = 1` or `astc_bc = 1`).
 - Heavy scenes stay around 40 to 45 fps on CPUs with 4 to 6 threads ([docs/dkb-lowend.md](docs/dkb-lowend.md)).
@@ -81,7 +84,7 @@ Earlier releases: 0.4.0 fixed the Snow World and Glacier device loss on NVIDIA a
 0.4.1 added the FSR 3.1 and FSR 4 upscalers, frame generation, CRT and window filters, and Polish. 0.4.2 cut
 stalls in heavy scenes, on first runs and on CPUs with few threads.
 
-RecompLauncher on Linux and macOS: [docs/recomp-launcher.md](docs/recomp-launcher.md). Progress, day by day: [docs/devlog.md](docs/devlog.md). Last updated: 20 November 2026.
+RecompLauncher on Linux and macOS: [docs/recomp-launcher.md](docs/recomp-launcher.md). Progress, day by day: [docs/devlog.md](docs/devlog.md). Last updated: 30 November 2026.
 
 | Phase | | State |
 | --- | --- | --- |
