@@ -24,6 +24,12 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
   when two pools share a page (#613, Linux shadow path); skinned objmv history stays paired with the right draw
   (#614); the flight viewer works on trimmed captures (#615). #609 (RecompLauncher update and DLC inputs) waits for
   the oldest launcher version that drops empty optional arguments.
+- **More from oshoubber and roverdrubber** (#616 to #622): a voice's repeat region ends where the game asks, as in
+  Eglantine (#616); frame generation stops a 2x pair after a failed present (#617; a skipped present still waits for
+  its target time, 846830e3); the merged list of pending GPU writes is reused (#618); with `realtime = 1` the 120 fps
+  ceiling holds for the game's timestep (#619, #411); RCAS's passes go with the device and FSR 3.1 runs on without its
+  RCAS image (#620); `amd` in the menu's texture detail row (#621); and below 1920x1080 the handheld frame fits the
+  output (#622, #549, a new `dkbwide` patch site on 1.0.0 and 3.2.0).
 - **#533 (missing soil in the Beat Tunnel)**: the reporter's save and input recording replay with the soil in place
   here, on current `bananza`, on the 0.5.4 runtime and with the reporter's settings, so the cause lies with the RTX
   3080 or its driver; a retest with cleared shader caches is asked.
