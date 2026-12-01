@@ -223,7 +223,8 @@ certain USB XInput controllers (such as the 8BitDo Pro 2 in XInput mode, #627), 
 F1 > Controls > Controller > "Switch 2 controllers (USB / libusb)", `DKB_PAD_LIBUSB`) enables SDL's libusb backend on
 Windows only when a Switch 2 controller or Nintendo GameCube adapter is already connected over USB at startup. Plug the
 controller in before starting the game, or set `pad_libusb = on` to keep libusb enabled for hot-plugging (`off` never
-loads `libusb-1.0.dll`; changes apply at the next start). The Switch 1 HD packet setting (`rumble_hd`) does
+loads `libusb-1.0.dll`; changes apply at the next start). With libusb on, such an XInput controller connected at the
+same time can still hang the start or the controller scan, so plug only one of them in when that happens. The Switch 1 HD packet setting (`rumble_hd`) does
 not apply to these controllers. On Windows, RenHDrum can take over rumble for a physical USB Switch 2 Pro Controller
 if the SDL driver accepts its experimental HD Rumble 2 report. Otherwise the game uses two-motor rumble.
 

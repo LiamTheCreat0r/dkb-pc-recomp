@@ -26,8 +26,8 @@ the [roadmap issue](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
   the oldest launcher version that drops empty optional arguments.
 - **libusb and USB pads (#627).** An 8BitDo Pro 2 in XInput mode hung SDL's controller enumeration at start, inside
   the libusb path the release's SDL3.dll gained for Switch 2 controllers on USB (#496); renaming `libusb-1.0.dll` fixed
-  it. `pad_libusb = auto` now turns SDL's libusb off unless SetupAPI lists a Nintendo USB device (vendor 057E) at start
-  (7e3a7556). Also: `fsr3_shading_change` from roverdrubber (#630), and the shadow's pending-write union is rebuilt with
+  it. `pad_libusb = auto` from wbkepler (#631) turns SDL's libusb off unless a Switch 2 controller or GameCube adapter
+  (the IDs SDL opens through libusb) is on USB at start. Also: `fsr3_shading_change` from roverdrubber (#630), and the shadow's pending-write union is rebuilt with
   a radix sort, 0.78 to 0.24 ms a frame on the #591 island (4cf999e9).
 - **The shadow write-back's feedback loop** (#570, #591, e8f2f08b). A player's save on an island of about 8,500 draws a
   frame ran at 30-40 fps on RADV, with command recording at 15-18 ms where this PC (same Ryzen 7 5700X) took 8.4. Forcing

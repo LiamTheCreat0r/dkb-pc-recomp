@@ -1244,15 +1244,10 @@ int input_pad_layout(void) {
 int input_sony_pad_present(void) {
     const char *e = cfg_get("DKB_INPUT");
     if (e && !strcmp(e, "none")) return 0;
-#ifdef _WIN32
-    // PlayStation controllers never use libusb; keep it off during the start-up prompt probe so a USB pad that
-    // hangs libusb_get_device_list (#627) cannot freeze boot. SDL_QuitSubSystem below tears down HIDAPI before
-    // start() configures the session's pad_libusb setting.
-    SDL_SetHint(SDL_HINT_HIDAPI_LIBUSB, "0");
-#else
-    // On Linux the subsystem stays initialised for start(), so configure the session setting now.
+    // pad_libusb is decided here too, before this first SDL_Init: SDL reads its libusb hint only when HIDAPI starts
+    // (SDL_hid_init), and on Linux the subsystem stays up for start(). One decision for both calls means start() never
+    // depends on the quit below taking HIDAPI back down.
     hidapi_libusb_configure();
-#endif
     // SDL_Init counts its callers, so start() initialising the subsystem again later is harmless.
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         rt_log("input: PlayStation prompts: SDL gamepad init failed (%s)", SDL_GetError());

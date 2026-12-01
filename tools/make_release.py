@@ -76,6 +76,7 @@ PINS = {
                    f'llvm-mingw-{LLVM_VERSION}-ucrt-x86_64.zip',
                    'fd5462b7f5d93b2ff981fcd3f9c7e427e47f3203c64ea91c27bcc444eebd74cd'),
     # SDL3 is built from its source release (build_sdl): the upstream Windows DLL has no libusb (#496)
+    # On an SDL bump, compare runtime/input_libusb.h input_libusb_needs_vid_pid with SDL's SDL_libusb_required[].
     'sdl3-src': (f'https://github.com/libsdl-org/SDL/releases/download/release-{SDL_VERSION}/SDL3-{SDL_VERSION}.tar.gz',
                  '9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3'),
     'libusb': (MSYS2 + 'mingw-w64-ucrt-x86_64-libusb-1.0.30-1-any.pkg.tar.zst',
