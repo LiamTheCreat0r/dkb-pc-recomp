@@ -5,7 +5,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from PIL import Image
+try:
+    from PIL import Image
+except ModuleNotFoundError as e:
+    if e.name != 'PIL':
+        raise
+    reason = 'flight viewer tests require Pillow'
+    if __name__ == '__main__':
+        print(reason)
+        sys.exit(77)  # tools/test.py reports the whole test as skipped
+    raise unittest.SkipTest(reason) from None
 
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = (10, 11, 39, 40, 41)
