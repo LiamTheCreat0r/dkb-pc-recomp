@@ -16,8 +16,9 @@ layout(push_constant) uniform Params {
 #define A_GLSL 1
 #include "ffx/ffx_a.h"
 #define FSR_RCAS_F 1
-// RCAS reads p +- 1, and both of its uses (the window scaling's FSR 1 and FSR 3.1's sharpening) dispatch whole 16x16
-// groups over the image's edges: clamp to the image.
+// RCAS reads p and its four neighbours p +- 1, so every pixel on the image's four edges reads one texel outside it,
+// whatever the image's size (put skips the pixels a 16x16 group places past the image, so those read nothing). Both
+// uses (the window scaling's FSR 1 and FSR 3.1's sharpening) go through here: clamp to the image.
 AF4 FsrRcasLoadF(ASU2 p) { return texelFetch(src, clamp(p, ASU2(0), ASU2(textureSize(src, 0)) - ASU2(1)), 0); }
 void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 #include "ffx/ffx_fsr1.h"
