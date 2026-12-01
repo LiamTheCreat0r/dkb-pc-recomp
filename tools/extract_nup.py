@@ -217,7 +217,7 @@ def open_container(path):
     spec = importlib.util.spec_from_file_location('_dkb_extract_nx', Path(__file__).with_name('extract_nx.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Nx(path, sys.modules[__name__])
+    return module.Nx(path, Package, NupError, safe_name)
 
 
 class _CombinedFiles:
