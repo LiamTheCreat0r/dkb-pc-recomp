@@ -122,9 +122,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                    "Memory refused a copy is read by the GPU from system memory instead. Try it when the game slows down after a while on a card with 8 GB or less.",
     [UI_MENU_MIRROR_BUDGET_NONE] = "No limit", [UI_MENU_FMT_MIB] = "%s MiB",
     [UI_MENU_LOD_BIAS] = "Texture detail with upscaling (experimental)",
+    [UI_MENU_LOD_BIAS_AMD] = "AMD's rule",
     [UI_MENU_LOD_BIAS_DESC] = "With FSR 3.1, FSR 4 or DLSS and 3D scene resolution not Full, textures are chosen for the small picture and stay soft after upscaling.\n\n"
                               "Off: the game's own texture detail. Automatic: textures are chosen for the upscaled size, so surfaces and text on them are sharper; "
-                              "fine patterns can shimmer more. It has no effect with the game's own upscaler.\n\nApplies after a restart.",
+                              "fine patterns can shimmer more. AMD's rule: one step sharper than Automatic, as AMD's FSR documentation recommends; "
+                              "fine patterns can shimmer even more. It has no effect with the game's own upscaler.\n\nApplies after a restart.",
     [UI_MENU_GPU] = "Graphics card", [UI_MENU_GPU_DESC] = "Choose which graphics card runs the game. Use Automatic unless you need to select a specific card.",
     [UI_MENU_GPU_AUTO] = "Automatic",
     [UI_MENU_PERF_OVERLAY] = "Performance overlay",
@@ -616,9 +618,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                    "Память, которой отказано в копии, GPU читает из системной памяти. Попробуйте, если на карте с 8 ГБ и меньше игра со временем замедляется.",
     [UI_MENU_MIRROR_BUDGET_NONE] = "Без предела", [UI_MENU_FMT_MIB] = "%s МиБ",
     [UI_MENU_LOD_BIAS] = "Детализация текстур при апскейлинге (экспериментально)",
+    [UI_MENU_LOD_BIAS_AMD] = "По правилу AMD",
     [UI_MENU_LOD_BIAS_DESC] = "С FSR 3.1, FSR 4 или DLSS и разрешении 3D-сцены не «Полное» текстуры выбираются для маленького изображения и остаются мягкими после апскейлинга.\n\n"
                               "Выкл.: детализация текстур игры. Автоматически: текстуры выбираются для увеличенного размера, поверхности и текст на них чётче; "
-                              "мелкие узоры могут мерцать сильнее. С собственным апскейлером игры не действует.\n\nПрименяется после перезапуска.",
+                              "мелкие узоры могут мерцать сильнее. По правилу AMD: на ступень чётче, чем «Автоматически», как рекомендует документация AMD FSR; "
+                              "мелкие узоры могут мерцать ещё сильнее. С собственным апскейлером игры не действует.\n\nПрименяется после перезапуска.",
     [UI_MENU_GPU] = "Видеокарта", [UI_MENU_GPU_DESC] = "Устройство Vulkan, которое рисует игру.",
     [UI_MENU_GPU_AUTO] = "Автоматически",
     [UI_MENU_PERF_OVERLAY] = "Индикатор производительности",
@@ -1144,8 +1148,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_MIRROR_BUDGET_NONE] = "不限制",
     [UI_MENU_FMT_MIB] = "%s MiB",
     [UI_MENU_LOD_BIAS] = "超分时的纹理细节（实验性）",
+    [UI_MENU_LOD_BIAS_AMD] = "AMD 规则",
     [UI_MENU_LOD_BIAS_DESC] = "使用 FSR 3.1、FSR 4 或 DLSS 且 3D 场景分辨率不是“完整”时，纹理按小画面选择，超分后仍然偏软。\n\n关：沿用游戏自身的纹理细节。自动：按超分后的尺寸选择纹理，表面和上面的文字更清晰，"
-        "细密图案可能更易闪烁。使用游戏自带超分时无效。\n\n重启后生效。",
+        "细密图案可能更易闪烁。AMD 规则：按 AMD FSR 文档的建议，比“自动”再清晰一档，细密图案的闪烁可能更明显。使用游戏自带超分时无效。\n\n重启后生效。",
     [UI_MENU_GPU] = "显卡",
     [UI_MENU_GPU_DESC] = "选择由哪块显卡运行游戏。除非需要指定某块显卡，否则请用自动。",
     [UI_MENU_GPU_AUTO] = "自动",
