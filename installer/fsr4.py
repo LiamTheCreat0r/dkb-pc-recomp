@@ -1,12 +1,13 @@
 """AMD FSR 4 for upscaler = fsr4 (docs/dkb-dlss.md): the two Vulkan libraries of AMD's FidelityFX SDK, fetched from
 AMD's own repository when the user asks for them and accepts AMD's license, never shipped with this project.
 
-runtime/vk_fsr4.c loads amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll from fsr_dir or from the
-folder of dkb.exe. They come only as prebuilt, signed binaries; there is no source for them, so a GPL program does not
-carry them. The terms have changed between SDK releases: in v2.1.0 to v2.3.0 docs/license.md left the signedbin
-libraries under AMD's binary-only license (no reverse engineering), and v2.4.0 lists them among the MIT files. So the
-release is pinned (TAG) and so is each file's SHA-256, the license among them: the setup shows that text and asks the
-user to accept it before anything is fetched, and a new release means new hashes here and a new acceptance.
+runtime/vk_fsr4.c loads amd_fidelityfx_loader_vk.dll and amd_fidelityfx_upscaler_vk.dll from fsr_dir or from the folder
+of dkb.exe. They come only as prebuilt, signed binaries; there is no source for them, so a GPL program does not carry
+them. AMD gives its terms per SDK release: docs/license.md puts what it does not list under AMD's binary-only license
+(no reverse engineering), and lists the signedbin libraries among the MIT files in v2.1.0 to v2.4.0 (v2.4.0 is the first
+release with the Vulkan ones). So the release is pinned (TAG) and so is each file's SHA-256, the license among them: the
+setup shows that text and asks the user to accept it before anything is fetched, and a new release means new hashes here
+and a new acceptance.
 
 The files are read from raw.githubusercontent.com at the tag, a public download that needs no login. The license is
 saved next to the libraries (its MIT part asks that the notice go with copies).
