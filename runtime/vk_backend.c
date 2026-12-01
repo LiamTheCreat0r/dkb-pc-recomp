@@ -109,7 +109,7 @@ static void present_main(void *arg) {
         plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
         if (made == 1) vk_fg_show(job_pending, flight_on ? j.frame : 0, j.antilag);   // paces and flips itself, and never waits on a new job
-        else if ((blit > 0 || held) && present_hold()) vk_wait_until(j.at);
+        else if ((blit >= 0 || held) && present_hold()) vk_wait_until(j.at);
         uint64_t t1 = kern_now_ns();
         if (blit > 0) vk_present_flip();
         // DKB_TRACE=present: one line per present: the host present's interval, the interval of the game's present
