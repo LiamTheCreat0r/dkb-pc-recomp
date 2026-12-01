@@ -65,10 +65,11 @@ class _Files:
 
 
 class Nx:
-    def __init__(self, path, nup):
-        """`nup` is the extract_nup module of the caller, whose NupError, Package and safe_name this uses, so errors
-        and packages are the ones the caller handles."""
-        self.nup = nup
+    def __init__(self, path, package_type, error_type, safe_name):
+        """Use the caller's package and error types even when setup loads the extractor directly from a file."""
+        self.package_type = package_type
+        self.error_type = error_type
+        self.safe_name = safe_name
         self.path = Path(path)
         self.f = open(self.path, 'rb')
         try:
@@ -78,7 +79,7 @@ class Nx:
             raise
 
     def error(self, text):
-        return self.nup.NupError('NX: ' + text)
+        return self.error_type('NX: ' + text)
 
     def close(self):
         self.f.close()
@@ -168,7 +169,7 @@ class Nx:
                 if not flags & ADDON_TITLE_ID:
                     continue
                 title = struct.unpack_from('<Q', content_id)[0]
-            pkg = self.nup.Package(len(self.packages), (title, root, self._child(root, 'exefs'),
+            pkg = self.package_type(len(self.packages), (title, root, self._child(root, 'exefs'),
                                                         self._child(root, 'romfs'), version, SNAP_KINDS[kind],
                                                         1 if kind == 3 else 0, 0, 0, 0, 0))
             if ver_off != 0xFFFFFFFF:
@@ -219,7 +220,7 @@ class Nx:
         if dir_index in path:
             raise self.error('directory cycle')
         for name, kind, target in self.entries(dir_index):
-            parts = prefix + (self.nup.safe_name(name),)
+            parts = prefix + (self.safe_name(name),)
             if kind == 2:
                 yield parts, target
             else:

@@ -1416,6 +1416,36 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
                        check=True, capture_output=True)
         return out
 
+    def test_nx_base_installs_with_a_separate_nup_addon(self):
+        from nx_extract_test import APP, build as build_nx
+
+        for name in ('extract_nx.py', 'romfs_index.py', 'check_content.py'):
+            shutil.copy(ROOT / 'tools' / name, self.root / 'tools')
+        base = Path(self.work.name) / 'base.nx'
+        addon = Path(self.work.name) / 'addon.nup'
+        base.write_bytes(build_nx([(0, 0, 0, bytes(16), {'exefs': tree(self.exefs), 'romfs': tree(self.romfs)})],
+                                  use_zstd=False))
+        addon.write_bytes(build_nup([(2, APP + 0x1000, 1, {'romfs': {'bonus.bin': b'bonus'}})]))
+        self.options.exefs = self.options.romfs = None
+        self.options.nup = [base, addon]
+
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertEqual((self.dest / 'exefs/main').read_bytes(), (self.exefs / 'main').read_bytes())
+        self.assertEqual((self.dest / 'aoc-0/romfs.bin').read_bytes(), b'bonus')
+
+    def test_invalid_nx_header_is_reported_before_setup_writes(self):
+        shutil.copy(ROOT / 'tools/extract_nx.py', self.root / 'tools')
+        path = Path(self.work.name) / 'bad.nx'
+        path.write_bytes(b'NXAR')
+        self.options.exefs = self.options.romfs = None
+        self.options.nup = path
+
+        code, events = self.run_install()
+        self.assertEqual(code, 1)
+        self.assertEqual(next(e['id'] for e in events if e['type'] == 'error'), 'dkb.nup_invalid')
+        self.assertFalse(self.dest.exists())
+
     def test_nup_base_installs_the_same_data_as_its_folders(self):
         path = self.write_nup()
         code, events = self.run_install()
