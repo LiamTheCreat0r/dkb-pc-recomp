@@ -21,6 +21,12 @@ area = "tools"
 cmd = ["{python}", "tests/nup_extract_check.py"]
 
 [[test]]
+name = "flight-view"
+tier = 0
+area = "tools"
+cmd = ["{python}", "tests/flight_view_test.py"]
+
+[[test]]
 name = "worktree"
 tier = 0
 area = "tools"

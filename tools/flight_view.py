@@ -3,8 +3,9 @@ and a contact sheet of the thumbnails with frame number and interval on each.
 
     python tools/flight_view.py <exe dir>/logs/flight/<YYYYMMDD-HHMMSS>-f<frame> [--around FRAME] [--span 48] [--cols 12]
 
-The sheet goes to <dump>/contact.png (--out to change): --span frames each side of the trigger (or of --around),
-the worst frame boxed red, frames over 1.5x the median interval orange.
+The sheet goes to <dump>/contact.png (--out to change), with --span frames each side of the trigger. If none of those
+thumbnails remain, the sheet centres on the nearest available thumbnail. --around sets the centre explicitly.
+The worst frame is boxed red and frames over 1.5x the median interval orange.
 """
 import argparse
 import re
@@ -69,25 +70,20 @@ def deviations(frames, cols):
     return out
 
 
-def sheet(dump, frames, centre, span, cols_n, out, worst, slow):
-    sel = [f for f in frames if abs(f['frame'] - centre) <= span]
-    tiles = [(f, dump / f"f{f['frame']:06d}.png") for f in sel]
-    tiles = [(f, p) for f, p in tiles if p.exists()]
-    if not tiles:
-        return 0
+def sheet(tiles, cols_n, out, worst, slow):
     tw, th, label = 240, 135, 16
     rows = (len(tiles) + cols_n - 1) // cols_n
     img = Image.new('RGB', (cols_n * tw, rows * (th + label)), (24, 24, 24))
     draw = ImageDraw.Draw(img)
     for i, (f, p) in enumerate(tiles):
         x, y = (i % cols_n) * tw, (i // cols_n) * (th + label)
-        img.paste(Image.open(p).convert('RGB').resize((tw, th), Image.BILINEAR), (x, y + label))
+        with Image.open(p) as thumb:
+            img.paste(thumb.convert('RGB').resize((tw, th), Image.BILINEAR), (x, y + label))
         colour = (255, 64, 64) if f['frame'] == worst else (255, 170, 0) if f['interval_ms'] > slow else (220, 220, 220)
         draw.text((x + 3, y + 2), f"f{f['frame']}  {f['interval_ms']:.1f} ms", fill=colour)
         if colour != (220, 220, 220):
             draw.rectangle([x, y + label, x + tw - 1, y + label + th - 1], outline=colour, width=3)
     img.save(out)
-    return len(tiles)
 
 
 def main():
@@ -107,10 +103,20 @@ def main():
     iv = sorted(f['interval_ms'] for f in frames[1:] or frames)
     med = statistics.median(iv)
     worst = max(frames[1:] or frames, key=lambda f: f['interval_ms'])
+    thumbs = []
+    for f in frames:
+        path = a.dump / f"f{f['frame']:06d}.png"
+        if path.is_file():
+            thumbs.append((f, path))
+    thumb_count = f'thumbnails {len(thumbs)} present'
+    if 'thumb' in cols:
+        recorded = sum(int(f['thumb']) for f in frames)
+        if recorded != len(thumbs):
+            thumb_count += f' ({recorded} recorded)'
     print(head.lstrip('# ') or a.dump.name)
     print(f"frames {frames[0]['frame']}-{frames[-1]['frame']} ({len(frames)}), interval median {med:.1f} ms, "
           f"p95 {iv[int(0.95 * (len(iv) - 1))]:.1f} ms, max {worst['interval_ms']:.1f} ms at f{worst['frame']}; "
-          f"thumbnails {sum(int(f.get('thumb', 0)) for f in frames)}")
+          f"{thumb_count}")
     m = re.search(r'at frame (\d+)', head)
     centre = a.around if a.around is not None else int(m[1]) if m else worst['frame']
     for c in dict.fromkeys([worst['frame'], centre]):
@@ -128,8 +134,21 @@ def main():
     print('\ncounts that stand out:' if dev else '\ncounts that stand out: none')
     print('\n'.join(dev))
     out = a.out or a.dump / 'contact.png'
-    n = sheet(a.dump, frames, centre, a.span, a.cols, out, worst['frame'], slow)
-    print(f'\ncontact sheet: {out} ({n} thumbnails)' if n else '\ncontact sheet: no thumbnails in range')
+    if not thumbs:
+        print('\ncontact sheet: no thumbnails for the recorded frames')
+        return
+    if a.around is None:
+        nearest = min(thumbs, key=lambda t: abs(t[0]['frame'] - centre))[0]['frame']
+        if abs(nearest - centre) > a.span:
+            print(f'\nCentring the contact sheet on f{nearest}, the nearest available thumbnail to f{centre}.')
+            centre = nearest
+    tiles = [(f, p) for f, p in thumbs if abs(f['frame'] - centre) <= a.span]
+    if not tiles:
+        print('\ncontact sheet: no thumbnails in range')
+        return
+    sheet(tiles, a.cols, out, worst['frame'], slow)
+    unit = 'thumbnail' if len(tiles) == 1 else 'thumbnails'
+    print(f'\ncontact sheet: {out} ({len(tiles)} {unit})')
 
 
 if __name__ == '__main__':
