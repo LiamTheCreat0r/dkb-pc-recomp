@@ -130,6 +130,9 @@ Every prompt is a glyph of one font, `scft/NinDev-HardKey.bfotf`, the same in ea
 | F10 | L3 + R3 (both stick clicks) | performance overlay: off, frame rate, full panel, full panel with the frame time broken into its parts, counter |
 | F11 | Hold Start + Back for 0.5 seconds (opt-in) | windowed, or back to the last full-screen mode (`window_mode`), saved to `dkb.ini` |
 
+A hint with the settings shortcuts shows at the top left for 15 seconds after the game starts, until the menu is
+opened once; turn it off with **Start-up hint** in F1 > Menu (`menu_hint = 0`, or `DKB_MENU_HINT`).
+
 By default, the original immediate Minus + Plus settings shortcut remains available and follows the current bindings.
 Enable **Fullscreen hold shortcut** in F1 > Controls > Controller (`pad_fullscreen_hold = 1`, or
 `DKB_PAD_FULLSCREEN_HOLD`) to replace that combination with fullscreen.

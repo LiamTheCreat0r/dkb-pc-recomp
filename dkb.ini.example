@@ -337,6 +337,8 @@
 # Language of the settings menu and the overlay: en, ru or zh-Hans. Default: the system language, Chinese or
 # Russian, English if it is neither.
 # menu_lang = en
+# Show a short hint about the settings menu (F1, or Minus + Plus on a controller) for 15 seconds at start-up: 0 or 1.
+# menu_hint = 1
 
 [audio]
 # none mixes without opening an audio device.

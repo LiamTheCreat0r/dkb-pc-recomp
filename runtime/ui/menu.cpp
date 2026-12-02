@@ -86,6 +86,7 @@ extern "C" const unsigned char *menu_font_ttf(size_t *size) {
 // ---- open state, any thread
 static std::atomic<int> g_open;     // the menu is open
 static std::atomic<int> g_reset;    // opened or closed since the last laid-out frame: drop stale input
+static std::atomic<int> g_hint_gone;   // the start-up hint is over: it timed out or the menu was opened once
 
 // g_open, the input block and the log line change together under open_lock, so they cannot disagree when the window thread
 // (F1, Esc), the polling thread (combo) and the present path (Continue, B) race.
@@ -98,6 +99,7 @@ static int change_open(int want) {
     if (open && vk_splash_up()) open = g_open.load();   // the start-up screen has no menu over it (vk_splash.c)
     if (g_open.load() != open) {
         g_open.store(open);
+        if (open) g_hint_gone.store(1);   // the player found the menu: the start-up hint has done its job
         g_reset.store(1);
         input_menu(open);
         rt_log("menu: %s", open ? "open" : "closed");
@@ -1218,6 +1220,7 @@ static void tab_menu(float scale) {
     opt_choice("DKB_MENU_LANG", UI_MENU_MENU_LANG, langs, 4, UI_MENU_MENU_LANG_DESC);
     static const UiTextId themes[] = {UI_MENU_THEME_DK, UI_MENU_THEME_CLASSIC};
     opt_choice("DKB_MENU_THEME", UI_MENU_THEME, themes, 2, UI_MENU_THEME_DESC);
+    opt_toggle("DKB_MENU_HINT", UI_MENU_HINT, UI_MENU_HINT_DESC);
     opt_end();
 }
 
@@ -1904,6 +1907,34 @@ static void perf_draw(const MenuTarget *t, float scale) {
     dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, 235), g_perf_text);
 }
 
+// The start-up hint (DKB_MENU_HINT): opacity 0..1 for this frame. It shows for 15 seconds from the first frame after the
+// start-up screen (vk_splash.c), which the menu cannot open over, fading out over the last second, and never again once
+// the menu has been opened (change_open) or the time is up.
+static float hint_alpha(uint64_t now_ns) {
+    static uint64_t t0;
+    if (g_hint_gone.load(std::memory_order_relaxed) || !cfg_bool("DKB_MENU_HINT") || vk_splash_up()) return 0;
+    if (!t0) t0 = now_ns;
+    double s = (now_ns - t0) / 1e9;
+    if (s >= 15) {
+        g_hint_gone.store(1);
+        return 0;
+    }
+    return s > 14 ? (float)(15 - s) : 1.0f;
+}
+
+// A small box at the top left, the one corner the start-up notice and the title screen leave empty: the autosave icon
+// takes the bottom left, the title screen's Options prompt the bottom right and the performance overlay the top right
+// (perf_draw).
+static void hint_draw(float alpha, float scale) {
+    const char *text = menu_text(UI_MENU_HINT_TEXT);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImVec2 sz = ImGui::CalcTextSize(text);
+    float pad = 6 * scale;
+    ImVec2 p(12 * scale, 12 * scale);
+    dl->AddRectFilled(p, ImVec2(p.x + sz.x + pad * 2, p.y + sz.y + pad * 2), IM_COL32(0, 0, 0, (int)(150 * alpha)), 4 * scale);
+    dl->AddText(ImVec2(p.x + pad, p.y + pad), IM_COL32(255, 255, 255, (int)(235 * alpha)), text);
+}
+
 extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const char **shot) {
     *shot = NULL;
     if (!g_test.parsed) test_parse();
@@ -1911,6 +1942,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (g_perf_save.exchange(0)) cfg_save();
     perf_tick(plat_now_ns(), t);
     bool open = g_open.load(std::memory_order_relaxed);
+    float hint = open ? 0.0f : hint_alpha(plat_now_ns());
     if (!open) {
         if (g_save_pending) g_save_pending = opt_save_tick(1);   // closed: the last change goes to dkb.ini now
         if (g_test.at && !g_test.opened && frame >= g_test.at) {
@@ -1919,7 +1951,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = 0;
             set_open(1);
             open = true;
-        } else if (!g_perf_mode) {
+        } else if (!g_perf_mode && hint <= 0) {
             return 0;
         }
     }
@@ -1978,6 +2010,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     ImGui::NewFrame();
     if (open) layout_menu(*t, scale, had_popup);
     perf_draw(t, scale);
+    if (hint > 0 && !g_open.load(std::memory_order_relaxed)) hint_draw(hint, scale);
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0);
     g_cost_ns += plat_now_ns() - t0;
