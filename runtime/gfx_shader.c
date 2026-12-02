@@ -2581,9 +2581,13 @@ typedef struct {
     const GfxShader **out;
     uint8_t (*other)[32];                                  // other stored inputs: translated when not cached, not loaded
     size_t n_other;
+    uint8_t (*spv)[32];                                    // keys of the loose <cache>/<key>.spv files (sorted)
+    size_t n_spv;
     volatile int64_t next, done;
     volatile int32_t missing, other_cached;
 } Warm;
+
+static int iid_cmp(const void *x, const void *y);
 
 static void warm_worker(void *arg) {
     Warm *w = arg;
@@ -2595,11 +2599,9 @@ static void warm_worker(void *arg) {
         } else {
             const uint8_t *iid = w->other[i - w->n_named];
             uint8_t key[32];
-            char hex[65], p[PATH_CAP + 80];
             key_of_input(iid, key);
-            key_hex(key, hex);
-            snprintf(p, PATH_CAP + 80, "%s/%s.spv", cache_dir, hex);
-            if (pack_find(PACK_SPV, key) || file_exists(p)) plat_inc32(&w->other_cached);
+            if (pack_find(PACK_SPV, key) || (w->n_spv && bsearch(key, w->spv, w->n_spv, 32, iid_cmp)))
+                plat_inc32(&w->other_cached);
             else gfx_shader_load_input(iid, 1), boot_progress_work(1);   // the start-up screen tells a long start by it
         }
         plat_inc64(&w->done);
@@ -2649,6 +2651,24 @@ static size_t other_inputs(const uint8_t (*named)[32], size_t n_named, uint8_t (
     return *out = l.v, l.n;
 }
 
+static int spv_collect(const char *file, void *ctx) {
+    char name[68];
+    if (strlen(file) != 68) return 1;                      // 64 hex digits + ".spv"
+    memcpy(name, file, 64);
+    memcpy(name + 64, ".in", 4);
+    return in_collect(name, ctx);
+}
+
+// The keys of the loose SPIR-V files in the cache (sorted), from one listing of the folder. The prewarm asked the file
+// system for each of its other stored inputs instead, one file_exists each: on a slow drive, or with an antivirus that
+// looks at every file opened, 24,000 of them held a player's start for six minutes with nothing to translate.
+static size_t spv_keys(uint8_t (**out)[32]) {
+    InList l = {0};
+    plat_file_list(cache_dir, ".spv", spv_collect, &l);
+    if (l.n) qsort(l.v, l.n, 32, iid_cmp);
+    return *out = l.v, l.n;
+}
+
 void gfx_shader_prewarm(const uint8_t (*iids)[32], size_t n, const GfxShader **out, int threads, int procs) {
     paths();
     double t0 = (double)plat_now_ms();
@@ -2660,6 +2680,7 @@ void gfx_shader_prewarm(const uint8_t (*iids)[32], size_t n, const GfxShader **o
     Warm w = {.named = iids, .n_named = n, .out = out};
     w.n_other = other_inputs(sorted, sorted ? n : 0, &w.other);
     free(sorted);
+    if (w.n_other) w.n_spv = spv_keys(&w.spv);
     size_t total = w.n_named + w.n_other;
     boot_progress_step(BOOT_STEP_SHADERS, total);
     threads = threads < 1 ? 1 : threads > 64 ? 64 : threads;
@@ -2680,6 +2701,7 @@ void gfx_shader_prewarm(const uint8_t (*iids)[32], size_t n, const GfxShader **o
            (long)w.missing, w.n_other, (long)w.other_cached, (unsigned long long)((uint64_t)n_xlated - xl0),
            (unsigned long long)((uint64_t)n_failures - fail0), procs, k, (double)plat_now_ms() - t0);
     free(w.other);
+    free(w.spv);
 }
 const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words) {
     if (words) *words = s->words;
