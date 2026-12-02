@@ -151,16 +151,20 @@ def inventory(root, reporter):
 
 
 def check_romfs_count(layout, game, count, path, reporter):
-    """A RomFS folder with fewer files than the version has is an incomplete extraction (#632: the game then fails to
-    load a resource and crashes); more files are mods or leftovers and only warn. The expected count is the base
-    RomFS with the update applied and without add-ons, which every caller leaves out of `count`. A version file
-    without the count skips the check."""
+    """A RomFS with fewer files than the version has is an incomplete extraction (#632: the game then fails to load a
+    resource and crashes); more files are mods or leftovers and only warn. Add-ons are left out of `count` by every
+    caller. A complete RomFS has between romfs_file_count_update_only and romfs_file_count files: a container that
+    carries the update alone lacks the files that exist in 1.0.0 only, which the update removes and the game never
+    loads, and the update laid over a base keeps them (#634: 41 of them on 3.2.0). A version file without the count
+    skips the check."""
     data = json.loads((layout.tools / 'data' / f'expected-{game}.json').read_text(encoding='utf-8'))
-    expected = data.get('romfs_file_count')
-    if expected is None or count == expected:
+    most = data.get('romfs_file_count')
+    least = data.get('romfs_file_count_update_only', most)
+    if most is None or least <= count <= most:
         return
-    params = dict(path=str(path), count=count, expected=expected, version=data.get('display_version', game))
-    if count < expected:
+    params = dict(path=str(path), count=count, expected=least if count < least else most,
+                  version=data.get('display_version', game))
+    if count < least:
         raise InstallError('dkb.romfs_incomplete', **params)
     reporter.warning('warn.dkb_romfs_extra', **params)
 

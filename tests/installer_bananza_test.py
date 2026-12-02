@@ -1342,6 +1342,19 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         self.assertEqual(code, 0)
         self.assertIn('warn.dkb_romfs_extra', [e['id'] for e in events if e['type'] == 'warning'])
 
+    def test_update_only_romfs_count_is_accepted(self):
+        # An update-only container lacks the 1.0.0-only files the update removes: its count is the lower bound (#634).
+        path = self.root / 'tools/data/expected-dkb100.json'
+        expected = json.loads(path.read_text())
+        path.write_text(json.dumps({**expected, 'romfs_file_count': 3, 'romfs_file_count_update_only': 2}))
+        code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertNotIn('warn.dkb_romfs_extra', [e['id'] for e in events if e['type'] == 'warning'])
+        path.write_text(json.dumps({**expected, 'romfs_file_count': 4, 'romfs_file_count_update_only': 3}))
+        code, events = self.run_install()
+        error = next(e for e in events if e['type'] == 'error')
+        self.assertEqual((code, error['id'], error['params']['expected']), (1, 'dkb.romfs_incomplete', 3))
+
     def test_romfs_in_place_packs_nothing_and_switches_back(self):
         self.options.romfs_in_place = True
         self.assertEqual(self.run_install()[0], 0)

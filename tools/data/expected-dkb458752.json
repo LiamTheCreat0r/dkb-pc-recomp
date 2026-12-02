@@ -1,9 +1,10 @@
 {
-  "_comment": "Donkey Kong Bananza 3.2.0 ExeFS (update title version 458752). Hashes and one file count only; no game data. romfs_file_count is the number of files in the base RomFS as the game sees it (the update applied for 3.2.0, add-ons excluded); setup refuses a RomFS folder with fewer. Update title versions count releases in steps of 0x10000: 458752 is the seventh update, and 3.2.0 is the seventh release after 1.0.0 (1.1.0, 2.0.0, 2.0.1, 2.0.2, 3.0.0, 3.1.0, 3.2.0, released 2026-02-24 and the newest one).",
+  "_comment": "Donkey Kong Bananza 3.2.0 ExeFS (update title version 458752). Hashes and two file counts only; no game data. romfs_file_count is the number of files in the RomFS a 1.0.0 base and this update give together, add-ons excluded; romfs_file_count_update_only is the same for a container that carries this update alone, 41 files fewer because they exist in 1.0.0 only and the update removes them; setup refuses a RomFS with fewer files than the smaller count (#634). Update title versions count releases in steps of 0x10000: 458752 is the seventh update, and 3.2.0 is the seventh release after 1.0.0 (1.1.0, 2.0.0, 2.0.1, 2.0.2, 3.0.0, 3.1.0, 3.2.0, released 2026-02-24 and the newest one).",
   "title_id": "040074A01BF12000",
   "display_version": "3.2.0",
   "title_version": 458752,
   "romfs_file_count": 77383,
+  "romfs_file_count_update_only": 77342,
   "exefs_sha256": {
     "main": "6e8a88c70a17a1f6a005ec53d621d3c8d53dddc3a8c51f21a0caa5f4c329784e",
     "main.npdm": "58754e03c69b588af569d84cfbd2812b423f86d9e47252b10c27a9ef269e2cea",
