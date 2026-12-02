@@ -573,7 +573,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     const char *menu_shot = shot;
     MenuTarget mt = {c->instance, c->phys, c->device, c->gfx_family, c->gfx_queue,
                      g_sc_hdr ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt, g_sc_ext.width,
-                     g_sc_ext.height, cw, ch, g_scaler};
+                     g_sc_ext.height, cw, ch, g_scaler, NULL};
     int overlay = !plain && g_sc_view[idx] &&
                   menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
     int cap = (g_capture || menu_shot) && ensure_capture_buffer();
