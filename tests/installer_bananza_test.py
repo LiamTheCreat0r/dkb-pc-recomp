@@ -1354,6 +1354,12 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
         code, events = self.run_install()
         error = next(e for e in events if e['type'] == 'error')
         self.assertEqual((code, error['id'], error['params']['expected']), (1, 'dkb.romfs_incomplete', 3))
+        # A dump short by at most b.ROMFS_SHORT_OK of the files installs with a warning (a 3.2.0 .nup 132 files short).
+        path.write_text(json.dumps({**expected, 'romfs_file_count': 201, 'romfs_file_count_update_only': 201}))
+        with patch.object(b, "ROMFS_SHORT_OK", 0.995):
+            code, events = self.run_install()
+        self.assertEqual(code, 0, events)
+        self.assertIn('warn.dkb_romfs_short', [e['id'] for e in events if e['type'] == 'warning'])
 
     def test_romfs_in_place_packs_nothing_and_switches_back(self):
         self.options.romfs_in_place = True

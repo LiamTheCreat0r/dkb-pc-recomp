@@ -304,6 +304,7 @@
  "warn.dkb_wide_failed": "Ultrawide layout generation failed (exit code {code}); setup will continue without installing new overlays. Existing overlays are unchanged. Details: {log}. Rerun setup to retry.",
  "step.dkb_prompts": "Preparing controller button prompts",
  "warn.dkb_prompts_failed": "Some controller button prompts could not be prepared (exit code {code}). Setup will continue. Details: {log}. Rerun setup to retry.",
+ "warn.dkb_romfs_short": "The RomFS in {path} has {count} files, a few fewer than the {expected} of version {version}. Setup will continue; if the game crashes or misses something, extract the RomFS again or use another dump.",
  "warn.dkb_romfs_extra": "The RomFS folder {path} has {count} files, more than the {expected} of version {version}. Setup will continue; extra files are used as they are.",
  "step.dkb_verify": "Checking the completed installation",
  "phase.check.dkb_base": "Checking the ExeFS checksums",

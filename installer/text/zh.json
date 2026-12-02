@@ -287,6 +287,7 @@
  "warn.dkb_wide_failed": "超宽屏布局生成失败（退出代码 {code}）；安装程序将继续，但不安装新的覆盖层。已有的覆盖层保持不变。详情：{log}。可重新运行安装程序重试。",
  "step.dkb_prompts": "准备 PlayStation 按键提示",
  "warn.dkb_prompts_failed": "无法准备 PlayStation 按键提示（退出代码 {code}）；安装程序将继续，游戏保留 Switch 按键提示。详情：{log}。可重新运行安装程序重试。",
+ "warn.dkb_romfs_short": "{path} 中的 RomFS 有 {count} 个文件，比版本 {version} 的 {expected} 个略少。安装程序将继续；如果游戏崩溃或缺少内容，请重新提取 RomFS 或使用其他转储。",
  "warn.dkb_romfs_extra": "RomFS 文件夹 {path} 中有 {count} 个文件，多于版本 {version} 的 {expected} 个。安装程序将继续；多出的文件按原样使用。",
  "step.dkb_verify": "检查已完成的安装",
  "phase.check.dkb_base": "检查 ExeFS 校验和",
