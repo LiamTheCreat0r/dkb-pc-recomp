@@ -314,6 +314,21 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+
+// Windows hands the foreground only to a process allowed to take it, and a game started from Explorer has lost that right
+// to its own console window (Windows Terminal hosts it on Windows 11; main.c hides it, but the terminal keeps the
+// foreground). Joining the foreground thread's input for the call is the documented way to take it (AttachThreadInput).
+static void take_foreground(HWND w) {
+    HWND fg = GetForegroundWindow();
+    if (fg == w) return;
+    DWORD me = GetCurrentThreadId(), them = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
+    int joined = them && them != me && AttachThreadInput(them, me, TRUE);
+    BringWindowToTop(w);
+    SetForegroundWindow(w);
+    if (joined) AttachThreadInput(them, me, FALSE);
+    if (GetForegroundWindow() != w) rt_log("gfx: the window could not take the foreground (%s)", joined ? "refused" : "no input join");
+}
+
 static void window_main(void *arg) {
     (void)arg;
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -328,11 +343,12 @@ static void window_main(void *arg) {
     int cw, ch, ow, oh;
     cfg_window_size(&cw, &ch);
     outer_size(NULL, cw, ch, &ow, &oh);
-    // The window opens behind the user's windows without taking focus: it shows the game's blank loading frames for a
-    // while, and must not cover what the player works on meanwhile. The game still counts itself in focus until the
-    // first WM_ACTIVATEAPP, so loading goes on, and keyboard input waits for the foreground (input_win.c). Its taskbar
-    // button flashes until it is brought up, and DKB_FULLSCREEN waits for that first activation.
-    // DKB_BACKGROUND_WINDOW=1 (test runs): no flashing, never fullscreen at start, and F11 keeps the window's place.
+    // The window opens in front with the keyboard focus: the start-up screen (vk_splash.c) shows at once, and players
+    // who opened behind their console window had to Alt+Tab to it (#639). If Windows refuses the foreground anyway, the
+    // taskbar button flashes until the window is brought up. The game counts itself in focus until the first
+    // WM_ACTIVATEAPP, and DKB_FULLSCREEN waits for that first activation.
+    // DKB_BACKGROUND_WINDOW=1 (test runs): behind the other windows without focus, no flashing, never fullscreen at
+    // start, and F11 keeps the window's place.
     int background = g_background = cfg_get("DKB_BACKGROUND_WINDOW") && atoi(cfg_get("DKB_BACKGROUND_WINDOW"));
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"DKB Recomp", WND_STYLE, CW_USEDEFAULT, CW_USEDEFAULT, ow, oh, NULL,
                              NULL, inst, NULL);
@@ -348,8 +364,10 @@ static void window_main(void *arg) {
         // The frame was measured at the system DPI; the window may have opened on a monitor at another scale.
         plat_xchg32(&g_dpi, (int32_t)GetDpiForWindow(g_hwnd));
         outer_size(g_hwnd, cw, ch, &ow, &oh);
-        SetWindowPos(g_hwnd, HWND_BOTTOM, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(g_hwnd, background ? HWND_BOTTOM : HWND_TOP, 0, 0, ow, oh,
+                     SWP_NOMOVE | SWP_SHOWWINDOW | (background ? SWP_NOACTIVATE : 0));
         if (!background) {
+            take_foreground(g_hwnd);
             FLASHWINFO fw = {.cbSize = sizeof fw, .hwnd = g_hwnd, .dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG};
             FlashWindowEx(&fw);
             g_fs_pending = cfg_fullscreen();
