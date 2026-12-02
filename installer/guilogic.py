@@ -355,6 +355,15 @@ def play_command(dest):
     return [str(Path(dest) / GAME_EXE)]
 
 
+def play_env(layout):
+    """The environment the game starts with: ours plus DKB_TOOLS_VERSION, the setup tools' release, so the game can warn
+    when it was built by a different version (runtime/main.c rt_stale_tools). No layout: unchanged."""
+    env = dict(os.environ)
+    if layout is not None:
+        env['DKB_TOOLS_VERSION'] = layout.release
+    return env
+
+
 WARM_PROGRESS_RE = re.compile(r'^warm-shaders:\s*(\d+)\s*/\s*(\d+)\s*$')
 
 

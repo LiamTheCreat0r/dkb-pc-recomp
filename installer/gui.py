@@ -42,7 +42,7 @@ from . import update
 from .runner import InstallError
 from .guilogic import (DKB_STEP_ORDER, NUP_SEP, DONE, FAILED, GAME_EXE, PENDING, RUNNING, SKIPPED, UI_LANGUAGES, Catalog, Form, Launcher, Model,
                        Process, Settings, amount, default_dest, default_game_language, describe_event, install_state,
-                       libraries_failed, parse_line, play_command, previous_version, release_page, run_precompile,
+                       libraries_failed, parse_line, play_command, play_env, previous_version, release_page, run_precompile,
                        update_status, warm_command, windows_ui_language, _run_precompile_proc)
 
 POLL_MS = 100
@@ -892,7 +892,7 @@ class App:
             return
         kw = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
         try:
-            subprocess.Popen(play_command(dest), cwd=dest, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            subprocess.Popen(play_command(dest), cwd=dest, env=play_env(self.layout), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, **kw)
         except OSError as e:
             messagebox.showerror(self.cat('ui.title'), f'{play_command(dest)[0]}: {e}')
@@ -1646,7 +1646,7 @@ def play_now(dest, layout=None):
         except OSError as e:
             print(f'--play: {e}', file=sys.stderr)
     try:
-        return subprocess.call(play_command(dest), cwd=dest)
+        return subprocess.call(play_command(dest), cwd=dest, env=play_env(layout))
     except OSError as e:
         print(f'--play: {play_command(dest)[0]}: {e}', file=sys.stderr)
         return 1

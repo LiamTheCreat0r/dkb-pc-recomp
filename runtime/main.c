@@ -104,6 +104,21 @@ const char *rt_log_path(void) {
     return __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE) == LOG_FILE ? g_log_path : NULL;
 }
 
+// The release number of a version, before any '-' or '+': 0.5.4+973c626 (a build) and 0.5.4-dev+973c626 (the setup
+// tools of a git checkout, installer/layout.py) both compare as 0.5.4.
+static int same_release(const char *a, const char *b) {
+    size_t na = strcspn(a, "-+"), nb = strcspn(b, "-+");
+    return na == nb && !strncmp(a, b, na);
+}
+
+// DKB_TOOLS_VERSION is set by the setup tools that start the game (installer/guilogic.py play_env). A setup run that
+// stopped before its compile step leaves the old dkb.exe in place, so the two versions can differ. The menu shows the
+// same fact on screen (ui/menu.cpp hint_alpha).
+const char *rt_stale_tools(void) {
+    const char *tools = cfg_get("DKB_TOOLS_VERSION");
+    return tools && *tools && !same_release(tools, rt_port_version) ? tools : NULL;
+}
+
 // Opens the log file for a game run (game = 1) and writes the buffered lines to it; anything else drops them. Runs on
 // the main thread before the boot starts other threads.
 static void log_open(int game) {
@@ -701,6 +716,12 @@ int main(int argc, char **argv) {
     if (cfg.shot && !cfg.seconds) return usage(argv[0]);
     if (cfg.seconds && mode) return usage(argv[0]);
     log_open(!mode);
+    // Outside log_open, so the line also reaches a frontend that captures stderr into its own file (log_open then keeps
+    // no logs/dkb.log).
+    const char *stale = rt_stale_tools();
+    if (stale)
+        rt_log("version: this game was built with %s but started by the %s setup tools; run the setup again to rebuild it",
+               rt_port_version, stale);
     if (!mode) {
         // console = 0: a frontend that starts the game gets no console window in front of the game's (#238).
         if (!cfg_bool("DKB_CONSOLE")) {

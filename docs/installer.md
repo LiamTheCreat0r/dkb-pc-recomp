@@ -129,7 +129,7 @@ The Bananza steps are:
    player's resolution and HUD settings.
 8. Write the selected language while preserving existing settings, run the installed executable's `--selftest`, and
    remove only owned staging/build directories. Logs remain in the temporary folder. The setup itself does not start
-   the game; the window's finish screen has a Play button that does, once the folder checks out as finished.
+   the game; the window's finish screen has a Play button that does, once the folder checks out as finished. Play and `--play` pass `DKB_TOOLS_VERSION` (the setup tools' release) to the game, which logs and shows a start-up notice when it was built by a different version (a setup run that stopped before the compile step leaves the old game in place).
 
 The portable output contains `dkb.exe`, its runtime DLLs, `dkb_xlate.exe` and `.id`, `exefs/`, packed `romfs/`,
 `romfs-index.bin`, `dkb.ini`, `dkb-install.json`, the `shader-cache/` folder of step 6, and twelve

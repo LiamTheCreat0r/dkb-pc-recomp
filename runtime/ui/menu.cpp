@@ -67,6 +67,7 @@ int romfs_prompt_layout(void);
 const char *romfs_prompt_style(void);
 extern const char rt_port_version[];
 extern const char rt_game_display[];
+const char *rt_stale_tools(void);   // main.c: the setup tools' version when it differs from this build's, else NULL
 }
 
 // Roboto Medium (Apache-2.0, ui/fonts/LICENSE-Roboto.txt) with Latin and Cyrillic glyphs.
@@ -87,6 +88,7 @@ extern "C" const unsigned char *menu_font_ttf(size_t *size) {
 static std::atomic<int> g_open;     // the menu is open
 static std::atomic<int> g_reset;    // opened or closed since the last laid-out frame: drop stale input
 static std::atomic<int> g_hint_gone;   // the start-up hint is over: it timed out or the menu was opened once
+static std::atomic<int> g_stale_gone;  // the stale-build notice timed out (hint_alpha)
 
 // g_open, the input block and the log line change together under open_lock, so they cannot disagree when the window thread
 // (F1, Esc), the polling thread (combo) and the present path (Continue, B) race.
@@ -1909,24 +1911,32 @@ static void perf_draw(const MenuTarget *t, float scale) {
 
 // The start-up hint (DKB_MENU_HINT): opacity 0..1 for this frame. It shows for 15 seconds from the first frame after the
 // start-up screen (vk_splash.c), which the menu cannot open over, fading out over the last second, and never again once
-// the menu has been opened (change_open) or the time is up.
+// the menu has been opened (change_open) or the time is up. When the setup tools that started the game are another
+// version than this build (rt_stale_tools), the hint is the stale-build notice instead: 30 seconds, shown even with
+// DKB_MENU_HINT off, and opening the menu does not end it.
 static float hint_alpha(uint64_t now_ns) {
     static uint64_t t0;
-    if (g_hint_gone.load(std::memory_order_relaxed) || !cfg_bool("DKB_MENU_HINT") || vk_splash_up()) return 0;
+    bool stale = rt_stale_tools() != NULL;
+    if (vk_splash_up() || (stale ? g_stale_gone.load(std::memory_order_relaxed) : (g_hint_gone.load(std::memory_order_relaxed) || !cfg_bool("DKB_MENU_HINT")))) return 0;
     if (!t0) t0 = now_ns;
-    double s = (now_ns - t0) / 1e9;
-    if (s >= 15) {
-        g_hint_gone.store(1);
+    double s = (now_ns - t0) / 1e9, len = stale ? 30 : 15;
+    if (s >= len) {
+        (stale ? g_stale_gone : g_hint_gone).store(1);
         return 0;
     }
-    return s > 14 ? (float)(15 - s) : 1.0f;
+    return s > len - 1 ? (float)(len - s) : 1.0f;
 }
 
 // A small box at the top left, the one corner the start-up notice and the title screen leave empty: the autosave icon
 // takes the bottom left, the title screen's Options prompt the bottom right and the performance overlay the top right
 // (perf_draw).
 static void hint_draw(float alpha, float scale) {
+    static char stale_text[256];
     const char *text = menu_text(UI_MENU_HINT_TEXT);
+    if (const char *tools = rt_stale_tools()) {
+        snprintf(stale_text, sizeof stale_text, menu_text(UI_MENU_STALE_BUILD), rt_port_version, tools);
+        text = stale_text;
+    }
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 sz = ImGui::CalcTextSize(text);
     float pad = 6 * scale;

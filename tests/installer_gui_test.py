@@ -672,10 +672,19 @@ class PrecompileTest(unittest.TestCase):
                 mock.patch.object(gui, '_run_precompile_proc', return_value=(0, [])) as pre:
             (Path(d) / GAME_EXE).write_bytes(b'')
             (Path(d) / 'shader-prepared.bin').write_bytes(b'x' * 16)
-            self.assertEqual(gui.play_now(d, layout='L'), 0)
+            self.assertEqual(gui.play_now(d, layout=mock.Mock(release='0.5.4')), 0)
             pre.assert_called_once()
             self.assertIn('--warm-shaders-if-needed', pre.call_args[0][0][1])
             call.assert_called_once()
+            self.assertEqual(call.call_args.kwargs['env']['DKB_TOOLS_VERSION'], '0.5.4')
+
+    def test_play_env_passes_tools_version(self):
+        from types import SimpleNamespace
+        from installer.guilogic import play_env
+        env = play_env(SimpleNamespace(release='0.5.4'))
+        self.assertEqual(env['DKB_TOOLS_VERSION'], '0.5.4')
+        self.assertEqual(env['PATH'], os.environ['PATH'])
+        self.assertNotIn('DKB_TOOLS_VERSION', play_env(None))
 
 
 if __name__ == '__main__':

@@ -446,6 +446,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_THEME] = "Menu theme", [UI_MENU_THEME_DK] = "Donkey Kong", [UI_MENU_THEME_CLASSIC] = "Classic",
     [UI_MENU_THEME_DESC] = "Choose the Donkey Kong theme or the classic green and gold theme.",
     [UI_MENU_HINT] = "Start-up hint", [UI_MENU_HINT_TEXT] = "F1 or Minus + Plus: settings and Quit game",
+    [UI_MENU_STALE_BUILD] = "This game was built with %s; the setup is %s. Run the setup again to update the game.",
     [UI_MENU_HINT_DESC] = "Shows how to open the settings menu for a few seconds when the game starts.",
 
     [UI_MENU_ADV_WARNING] = "These settings are for testing and troubleshooting. Change them only when you know why.",
@@ -950,6 +951,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_THEME] = "Тема меню", [UI_MENU_THEME_DK] = "Donkey Kong", [UI_MENU_THEME_CLASSIC] = "Классическая",
     [UI_MENU_THEME_DESC] = "Вид этого меню: Donkey Kong (кора и банановый жёлтый) или классический тёмно-зелёный с золотом.",
     [UI_MENU_HINT] = "Подсказка при запуске", [UI_MENU_HINT_TEXT] = "F1 или Минус + Плюс: настройки и выход из игры",
+    [UI_MENU_STALE_BUILD] = "Игра собрана версией %s, а установщик — %s. Запустите установщик снова, чтобы обновить игру.",
     [UI_MENU_HINT_DESC] = "Несколько секунд после запуска игры показывает, как открыть меню настроек.",
 
     [UI_MENU_ADV_WARNING] = "Эти настройки нужны для тестов и поиска неполадок. Меняйте их, только если знаете зачем.",
@@ -1503,6 +1505,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_THEME_DESC] = "选择咚奇刚主题，或经典绿金主题。",
     [UI_MENU_HINT] = "启动提示",
     [UI_MENU_HINT_TEXT] = "F1 或 减号 + 加号：设置与退出游戏",
+    [UI_MENU_STALE_BUILD] = "此游戏由 %s 版本构建，而安装程序为 %s。请重新运行安装程序以更新游戏。",
     [UI_MENU_HINT_DESC] = "游戏启动后的几秒内显示如何打开设置菜单。",
     [UI_MENU_ADV_WARNING] = "这些设置用于测试和排查问题。只有明确知道原因时才修改。",
     [UI_MENU_GROUP_SCHED] = "调度",
