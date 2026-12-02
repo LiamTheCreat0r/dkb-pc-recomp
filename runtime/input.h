@@ -47,6 +47,7 @@ int input_pad_devices(InputPadDevice **devices);
 // Only input polling advances this history. Menu enumeration must not consume arrival notifications.
 typedef struct {
     uint32_t *ids, pending;
+    uint32_t takeover;   // Player 2's controller asked to become Player 1; input_pad_choose consumes the request
     uint32_t reserved;   // connected manual Player 2 controller when another pad may serve Player 1
     int count, initialized, automatic, force;
     int keep, keep_seen;   // co-op retains Player 1 and tracks mode changes separately from controller arrivals

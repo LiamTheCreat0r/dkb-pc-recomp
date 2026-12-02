@@ -413,6 +413,8 @@
 # pad_libusb = auto
 # Two-player mode (Bananza: Pause > Co-op mode > Share controllers, player 2 is Pauline): a second gamepad is player 2
 # while one is connected, and it no longer takes player 1 over when it is plugged in. 0 keeps one controller.
+# The exception: a second gamepad that gives input while player 1's gamepad has had none yet takes player 1 over
+# (streaming such as Sunshine or Steam Remote Play, a paired pad lying idle).
 # coop = 1
 # Which gamepad button is Switch A: nintendo (by position: east A, south B, west Y, north X), xbox (south A, east B,
 # west X, north Y, as an Xbox pad labels them; cross A on a PlayStation pad) or auto (nintendo for a pad with Nintendo

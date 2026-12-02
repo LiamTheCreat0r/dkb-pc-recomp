@@ -439,7 +439,13 @@ uint32_t input_pad_choose(InputPadSelection *s, const InputPadDevice *devices, i
             wanted = fallback;
             s->automatic = 1;
         }
+        if (s->takeover != reserved && pad_list_has(devices, count, s->takeover)) {
+            wanted = s->takeover;
+            s->automatic = 1;
+            s->pending = 0;
+        }
     }
+    s->takeover = 0;
     for (int i = 0; i < count; i++) ids[i] = devices[i].id;
     free(s->ids);
     s->ids = ids;

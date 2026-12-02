@@ -96,6 +96,14 @@ int main(void) {
     assert(input_pad_choose(&s, coop, 2, "saved-p2", "saved-p2", 0) == 20 && !s.reserved);
     assert(input_pad2_choose(coop, 2, 20, 0, "saved-p2") == 0);
     free(s.ids);
+    // A takeover request from Player 2's pad makes it Player 1; the request is consumed, and an unknown id is ignored.
+    s = (InputPadSelection){.keep = 1};
+    assert(input_pad_choose(&s, coop, 2, "auto", "auto", 0) == 20);
+    s.takeover = 21;
+    assert(input_pad_choose(&s, coop, 2, "auto", "auto", 20) == 21 && !s.takeover && s.automatic);
+    s.takeover = 99;
+    assert(input_pad_choose(&s, coop, 2, "auto", "auto", 21) == 21 && !s.takeover);
+    free(s.ids);
     puts("controller selection: startup, arrivals, fallback, explicit choices, pending opens, topology stability and co-op passed");
     return 0;
 }

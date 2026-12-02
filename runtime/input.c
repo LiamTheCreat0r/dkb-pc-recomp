@@ -607,6 +607,9 @@ int input_pad_devices(InputPadDevice **devices) {
 }
 
 static InputPadSelection pad_selection;
+// Under lock: player 1's gamepad has given input since it was opened (scan_pads clears it). In co-op, a player 2
+// gamepad that plays while this is 0 takes player 1 over (a paired pad lying idle, or streaming's virtual pad).
+static int pad1_used;
 
 void input_pad_selection_changed(void) {
     plat_mutex_lock(&lock);
@@ -718,6 +721,7 @@ static void scan_pads(void) {
         }
     }
     pad = next;
+    pad1_used = 0;
     if (!pad) return;
     hd_attach(pad);
     pad_rumble = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
@@ -1006,6 +1010,9 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     float dead = stick_dead_get();
     stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, dead, sl);
     stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, dead, sr);
+    if (pad_any_held(pd) || abs(sl[0]) > STICK_DIR || abs(sl[1]) > STICK_DIR || abs(sr[0]) > STICK_DIR ||
+        abs(sr[1]) > STICK_DIR)
+        pad1_used = 1;
     return 1;
 }
 
@@ -1219,6 +1226,16 @@ int input_poll2(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
                 float dead = stick_dead_get();
                 input_pad_stick(SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_LEFTX), -(int32_t)SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_LEFTY), dead, sl);
                 input_pad_stick(SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_RIGHTX), -(int32_t)SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_RIGHTY), dead, sr);
+                // Player 2 plays while player 1's gamepad never has: hand player 1 over at the next scan_pads
+                // (pad_physical). Marking pad1_used keeps a failed open from asking again on every poll.
+                if (!pad1_used && pad && SDL_GamepadConnected(pad) &&
+                    (b || abs(sl[0]) > STICK_DIR || abs(sl[1]) > STICK_DIR || abs(sr[0]) > STICK_DIR || abs(sr[1]) > STICK_DIR)) {
+                    pad1_used = 1;
+                    pad_selection.takeover = SDL_GetGamepadID(pad2);
+                    next_scan = 0;
+                    rt_log("input: \"%s\" takes over player 1: player 1's gamepad \"%s\" has had no input since it was opened",
+                           SDL_GetGamepadName(pad2), SDL_GetGamepadName(pad));
+                }
             }
         }
     }
