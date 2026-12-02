@@ -30,6 +30,10 @@ DKB Recomp 0.5.5: a static recompilation of *Donkey Kong Bananza* (Switch 2) to 
 - **Gyro.** The resting bias is calibrated, with optional drift learning at rest (#585, thanks @Simpie). Steam Input's motion fix from TotK Recomp is credited.
 - **Intel.** The pipeline cache autosave waits while builds run under the Intel cache gate (#587, #592, thanks @wbkepler).
 - **Installer.** UTF-8 on the installer's console streams (#586, #590, thanks @wbkepler). Setup refuses a RomFS folder with fewer files than the game version has, which crashed the game at start (#632).
+- **A warning when the game is older than the setup.** Play and `--play` (the path RecompLauncher uses) tell the game the setup's version; a game built with another version says so on screen for 30 seconds and in the log. A setup run that stopped before its compile step used to leave the old `dkb.exe` in place with no sign of it, so none of the new settings worked.
+- **Faster start with a large shader cache.** The start lists the shader cache folder once instead of checking each cached shader's file: on a slow drive, or with an antivirus scanning each file, 24,000 checks held one player's start for six minutes.
+- **Co-op: an idle player 1 controller hands over.** With `coop = 1`, a second gamepad that plays while player 1's has had no input yet takes player 1 over, so a pad lying idle on the PC no longer keeps a Sunshine/Moonlight or Steam Remote Play controller on Pauline.
+- **Start-up hint (#633).** For the first 15 seconds after start, a hint at the top left says "F1 or Minus + Plus: settings and Quit game"; opening the menu ends it, and `menu_hint = 0` (F1 > Menu) turns it off.
 
 ## Pull requests in 0.5.5
 
@@ -40,7 +44,7 @@ DKB Recomp 0.5.5: a static recompilation of *Donkey Kong Bananza* (Switch 2) to 
 
 ## Issues fixed or answered
 
-#627 (8BitDo freeze, @hicSunt33), #632 (incomplete RomFS, @dos-ise), #591 (RADV drops, @dsrsouza), #582 (drops while smashing, @leonkyo2-png, @infinite99ks), #576 (audio hiss, @RevenantZed, with the dump that showed the tones), #583 and #545 (separate .nup files), #586, #587, #575, #593, D600 (field of view, @valkyrie743).
+#627 (8BitDo freeze, @hicSunt33), #633 (start-up hint for Quit game, @SegaSaturnFan), #632 (incomplete RomFS, @dos-ise), #591 (RADV drops, @dsrsouza), #582 (drops while smashing, @leonkyo2-png, @infinite99ks), #576 (audio hiss, @RevenantZed, with the dump that showed the tones), #583 and #545 (separate .nup files), #586, #587, #575, #593, D600 (field of view, @valkyrie743).
 
 ## Thanks
 
