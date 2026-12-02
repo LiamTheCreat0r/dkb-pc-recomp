@@ -1,54 +1,21 @@
-DKB Recomp 0.5.5: a static recompilation of *Donkey Kong Bananza* (Switch 2) to a native Windows exe with a Vulkan renderer. It is still experimental (0.x). This release fixes the frame drops 0.5.3 brought while smashing things and the USB controllers that froze the game since 0.5.2, adds a field-of-view setting, cuts ghosting with the temporal upscalers (opt-in for now), makes Linux on AMD and Intel GPUs faster and lowers system memory use.
+DKB Recomp 0.5.6: a static recompilation of *Donkey Kong Bananza* (Switch 2) to a native Windows exe with a Vulkan renderer. It is still experimental (0.x). This is a fix release for 0.5.5: setup refused 3.2.0 dumps that carry the update alone as an incomplete RomFS, and the game window opened behind the console window without the keyboard focus.
 
 **The packages hold no game data, and no release ever will.** You build the game on your own PC from your own dump of **1.0.0 or the 3.2.0 update**, given as a `.nup` or `.nx` file or as ExeFS and RomFS folders. Other updates are not supported.
 
-## What is new since 0.5.4
+## What is new since 0.5.5
 
-- **Frame drops while smashing (#582, #588, thanks @wbkepler).** 0.5.3 dropped to about 28 fps while destroying bushes and golden roots: the mirror pre-snapshot work grew with every destroyed piece. It is now batched, with the scanned ranges tracked.
-- **Field of view.** `fov` (F1 menu, display options, or `fov = 120` in `dkb.ini`): 70 to 140 % of the game's own view, live, on 1.0.0 and 3.2.0 (D600).
-- **Less ghosting with temporal upscalers, opt-in (#580, #584, thanks @roverdrubber).**
-  - `reactive_mask = on` (FSR 3.1) marks where something moves while the camera holds still (#594, follow-ups in #599).
-  - `objmv = 2` (DLSS, FSR 3.1, FSR 4) gives rigid meshes and terrain that move by themselves their own motion vectors (#598) and, with #604, skinned characters too; #614 and #625 keep their history paired with the right draw.
-  - Both are off by default while they get tested; please report where they help or hurt. #603 keeps NaN and overflow out of the object vectors and skips their cost without a temporal upscaler.
-- **Sharper FSR 3.1, opt-in (#607, #620, #621, #630, thanks @roverdrubber).** `fsr3_sharpness` (0 to 100, live) runs RCAS on FSR 3.1's picture before the HUD, and `lod_bias = amd` (also in the F1 menu) uses AMD's mip bias for upscaling, one stop sharper than `auto`. `fsr3_shading_change` (0 to 100) calms the speckle on fine bright edges (#630).
-- **Handheld mode at small outputs.** Below 1920x1080 the handheld frame now fits the output, so its HUD is no longer cut off or scaled from the corner (#622, #549, thanks @oshoubber).
-- **Setup takes separate `.nup` files** for the base game, the update and the DLC (#583, #545).
-- **RenHDrum 0.7** (HD Rumble through a Switch 2 Pro Controller): setup downloads its DLL on Windows, and F1 > Controls has its row, off by default (#285; updated to v0.7.0 in #610, thanks @oshoubber).
-- **RecompLauncher:** setup through the launcher passes the update and DLC as named inputs (#609, thanks @oshoubber); use RecompLauncher v0.90.0-beta.68 or newer, whose inactivity timeout no longer cuts a slow build off at five minutes.
-- **`.nx` archives in setup** (#608, #611, #612, #626, thanks @oshoubber): setup opens them in preflight, installs an NX update's complete snapshot, and reinstalls DLC when its selected files change. Setup runs its data step once after this update. An NX archive whose update has no ExeFS now stops with an error instead of borrowing the base's.
-- **Linux on AMD and Intel GPUs (#570, #591).** The fence write-back of the shadow storage path copies only the bytes the GPU changed: about 20 MiB a frame were copied unchanged and then re-uploaded. Forced on Windows, a busy island went from 44 to 60 fps; the shadow's pending-write list is also rebuilt faster. `DKB_WB_SAME=0` turns the compare off.
-- **4-thread CPUs.** The frame-pacing wait no longer loses a Windows scheduler quantum when every core is busy (1% low 24-26 to 26-27 fps on 4 logical processors).
-- **Memory.** About 0.5 GB less system memory on discrete GPUs: spare allocation blocks are kept ahead for VRAM only.
-- **Audio.** Voices are resampled with the audio renderer's polyphase filters, which removes the high-frequency hiss (#576), and a voice's repeat region now ends where the game asks (#616, thanks @oshoubber).
-- **Stability.**
-  - Frame generation stops a 2x pair after a failed present instead of presenting twice on one slot (#617).
-  - With `realtime = 1`, the 120 fps ceiling now holds for the game's timestep too, and game time stays with the clock (#619, #411).
-  - Batched write-backs read the right shadow pool when two pools share a page (#613, Linux shadow path).
-  - Virtual core 0 is released during sync write-backs.
-  - Frame generation recovers from a present timeout (#575, #589, thanks @wbkepler).
-- **USB controllers that froze the game since 0.5.2 (#627).** SDL now uses libusb only when a Switch 2 controller or GameCube adapter is on USB at start (`pad_libusb = auto`, also in F1 > Controls; #631, thanks @wbkepler). An 8BitDo Pro 2 in XInput mode hung at the shader screen with it.
-- **Gyro.** The resting bias is calibrated, with optional drift learning at rest (#585, thanks @Simpie). Steam Input's motion fix from TotK Recomp is credited.
-- **Intel.** The pipeline cache autosave waits while builds run under the Intel cache gate (#587, #592, thanks @wbkepler).
-- **Installer.** UTF-8 on the installer's console streams (#586, #590, thanks @wbkepler). Setup refuses a RomFS folder with fewer files than the game version has, which crashed the game at start (#632).
-- **A warning when the game is older than the setup.** Play and `--play` (the path RecompLauncher uses) tell the game the setup's version; a game built with another version says so on screen for 30 seconds and in the log. A setup run that stopped before its compile step used to leave the old `dkb.exe` in place with no sign of it, so none of the new settings worked.
-- **Faster start with a large shader cache.** The start lists the shader cache folder once instead of checking each cached shader's file: on a slow drive, or with an antivirus scanning each file, 24,000 checks held one player's start for six minutes.
-- **Co-op: an idle player 1 controller hands over.** With `coop = 1`, a second gamepad that plays while player 1's has had no input yet takes player 1 over, so a pad lying idle on the PC no longer keeps a Sunshine/Moonlight or Steam Remote Play controller on Pauline.
-- **Start-up hint (#633).** For the first 15 seconds after start, a hint at the top left says "F1 or Minus + Plus: settings and Quit game"; opening the menu ends it, and `menu_hint = 0` (F1 > Menu) turns it off.
+- **Update-only 3.2.0 dumps work again (#634, thanks @cirnoice9 and @byronlai99).** 0.5.5's RomFS count check (#632) knew only the count of the base plus the update (77,383 files), and a `.nup` or `.nx` with the 3.2.0 update alone has 77,342: the 41 files that exist in 1.0.0 only are removed by the update, and the game never loads them. Setup now accepts anything between the two counts, so update-only containers, RomFS folders extracted from them and installs made with 0.5.4 pass again, while a folder as short as #632's is still refused. If you edited `tools/data/expected-dkb458752.json` as a workaround, the new setup replaces it.
+- **The game window opens in front with the keyboard focus (#639).** It used to open behind other windows, and on Windows 11 the console window that Windows Terminal hosts kept the focus until Alt+Tab.
 
-## Pull requests in 0.5.5
-
-- @wbkepler: #588, #589, #590, #592, #631
-- @roverdrubber: #594, #598, #599, #601, #603, #604, #605, #607, #620, #621, #629, #630
-- @Simpie: #585
-- @oshoubber: #608, #609, #610, #611, #612, #613, #614, #615, #616, #617, #618, #619, #622, #623, #624, #625, #626
+Everything 0.5.5 brought (fewer drops while smashing, the USB pad freeze fix, a field-of-view setting, less ghosting with the temporal upscalers, faster Linux on AMD and Intel, the stale-build warning, the idle player 1 handover in co-op and more) is in its [release notes](https://github.com/Lucas-blip-png/dkb-pc-recomp/releases/tag/v0.5.5).
 
 ## Issues fixed or answered
 
-#627 (8BitDo freeze, @hicSunt33), #633 (start-up hint for Quit game, @SegaSaturnFan), #632 (incomplete RomFS, @dos-ise), #591 (RADV drops, @dsrsouza), #582 (drops while smashing, @leonkyo2-png, @infinite99ks), #576 (audio hiss, @RevenantZed, with the dump that showed the tones), #583 and #545 (separate .nup files), #586, #587, #575, #593, D600 (field of view, @valkyrie743).
+#634, #635, #638 and #643 (update-only dumps refused, @cirnoice9, @Alexandria778, @SercanDmr, @mpregmafia, with the counts from @byronlai99), #639 (window focus, @javsp, @bredonkulous), #641.
 
 ## Thanks
 
-oshoubber, roverdrubber, wbkepler and Simpie for the pull requests; everyone who sent logs, saves, dumps and recordings. Thank you.
+cirnoice9 for the diagnosis and #636, byronlai99 for the counts and the tested workaround, and everyone who reported the 0.5.5 setup failure within hours. Thank you, and sorry for the trouble.
 
 ## Download
 
