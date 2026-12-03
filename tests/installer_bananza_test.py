@@ -1879,5 +1879,54 @@ a=sys.argv; out=pathlib.Path(a[a.index('--out')+1]); out.mkdir(parents=True)
                              sorted(re.findall(r'\{\w+\}', russian[key])), key)
 
 
+class ModZipTest(unittest.TestCase):
+    def unpack(self, dest):
+        warnings = []
+        rep = Reporter(out=io.StringIO())
+        rep.warning = lambda id, **params: warnings.append((id, params))
+        b.unpack_mod_zips(dest, rep)
+        return warnings
+
+    def make(self, dest, name, files):
+        import zipfile
+        (dest / 'mods').mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dest / 'mods' / name, 'w') as zf:
+            for path, data in files.items():
+                zf.writestr(path, data)
+
+    def test_layouts_and_move(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            self.make(dest, 'Foo.zip', {'Foo/romfs/a.bin': 'a'})
+            self.make(dest, 'Flat.ZIP', {'romfs/b.bin': 'b', 'mod.toml': ''})
+            self.make(dest, 'Atmo.zip', {'atmosphere/contents/0100/romfs/c.bin': 'c'})
+            self.assertEqual(self.unpack(dest), [])
+            mods = dest / 'mods'
+            self.assertEqual((mods / 'Foo' / 'romfs' / 'a.bin').read_text(), 'a')
+            self.assertEqual((mods / 'Flat' / 'romfs' / 'b.bin').read_text(), 'b')
+            self.assertTrue((mods / 'Atmo' / 'atmosphere' / 'contents' / '0100' / 'romfs' / 'c.bin').is_file())
+            for n in ('Foo.zip', 'Flat.ZIP', 'Atmo.zip'):
+                self.assertTrue((mods / '.zips' / n).is_file())
+                self.assertFalse((mods / n).exists())
+
+    def test_zip_slip_refused(self):
+        for bad in ('../evil.bin', '/abs.bin', 'C:/x.bin', 'a/../../evil.bin'):
+            with tempfile.TemporaryDirectory() as d:
+                dest = Path(d)
+                self.make(dest, 'Bad.zip', {'ok.bin': 'x', bad: 'y'})
+                self.assertEqual([w[0] for w in self.unpack(dest)], ['warn.dkb_mod_zip_refused'])
+                self.assertEqual(sorted(p.name for p in (dest / 'mods').iterdir()), ['Bad.zip'])
+                self.assertFalse((dest / 'evil.bin').exists())
+
+    def test_existing_folder_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            (dest / 'mods' / 'Foo').mkdir(parents=True)
+            self.make(dest, 'Foo.zip', {'romfs/a.bin': 'a'})
+            self.assertEqual([w[0] for w in self.unpack(dest)], ['warn.dkb_mod_zip_exists'])
+            self.assertTrue((dest / 'mods' / 'Foo.zip').is_file())
+            self.assertFalse((dest / 'mods' / 'Foo' / 'romfs').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

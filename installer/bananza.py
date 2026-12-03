@@ -26,7 +26,7 @@ from . import ini
 from . import dlss
 from . import fsr4
 from . import renhdrum
-from .events import LauncherReporter, Reporter
+from .events import LauncherReporter, Reporter, render
 from .runner import Context, InstallError, Step, run_steps
 
 STATE = 'dkb-install.json'
@@ -1432,6 +1432,94 @@ def uninstall_main(options):
     rep.emit('uninstalled', removed=removed, bytes=freed, saves_kept=not options.delete_saves)
     return 0
 
+MOD_MAX_BYTES = 8 << 30   # unpacked size cap of one mod zip
+MOD_MAX_ENTRIES = 200000
+
+
+class ModZipError(Exception):
+    pass
+
+
+def safe_mod_entries(names, infos):
+    """The (info, relative parts) of a zip's files, with one shared top folder stripped; ModZipError for an entry that
+    could leave the folder (absolute, drive letter, `..`, symlink) or for a zip over the size or count cap."""
+    if len(infos) > MOD_MAX_ENTRIES:
+        raise ModZipError('too many entries')
+    if sum(i.file_size for i in infos) > MOD_MAX_BYTES:
+        raise ModZipError('too large')
+    items = []
+    for info in infos:
+        name = info.filename.replace('\\', '/')
+        parts = [p for p in name.split('/') if p not in ('', '.')]
+        if name.startswith('/') or '..' in parts or any(':' in p for p in parts):
+            raise ModZipError(f'unsafe path {info.filename}')
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise ModZipError(f'symlink {info.filename}')
+        if parts:
+            items.append((info, parts, info.is_dir()))
+    tops = {parts[0] for _, parts, is_dir in items if len(parts) > 1 or is_dir}
+    flat = any(len(parts) == 1 and not is_dir for _, parts, is_dir in items)
+    strip = len(tops) == 1 and not flat and next(iter(tops)).lower() not in ('romfs', 'exefs', 'atmosphere', 'contents')
+    return [(i, parts[1:] if strip else parts, d) for i, parts, d in items if len(parts) > strip or (not d and not strip)]
+
+
+def unpack_mod_zips(dest, reporter):
+    """Unpack every mods/*.zip into mods/<stem>/ unless that folder exists, then move the zip to mods/.zips/. The game
+    has no inflate, so setup does it. A zip is unpacked into a temp folder and renamed at the end; a refused or broken
+    zip stays where it is and is reported."""
+    import zipfile
+    mods = Path(dest) / 'mods'
+    if not mods.is_dir():
+        return
+    for zpath in sorted(p for p in mods.iterdir() if p.is_file() and p.suffix.lower() == '.zip'):
+        target = mods / zpath.stem
+        if target.exists():
+            reporter.warning('warn.dkb_mod_zip_exists', zip=zpath.name, folder=target.name)
+            continue
+        tmp = mods / f'.unzip-{zpath.stem}.tmp'
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+            with zipfile.ZipFile(zpath) as zf:
+                entries = safe_mod_entries(None, zf.infolist())
+                tmp.mkdir()
+                for info, parts, is_dir in entries:
+                    out = tmp.joinpath(*parts)
+                    if is_dir:
+                        out.mkdir(parents=True, exist_ok=True)
+                        continue
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as src, open(out, 'wb') as dst:
+                        shutil.copyfileobj(src, dst)
+            if not any(tmp.iterdir()):
+                raise ModZipError('empty')
+            tmp.rename(target)
+            (mods / '.zips').mkdir(exist_ok=True)
+            dst = mods / '.zips' / zpath.name
+            if dst.exists():
+                dst.unlink()
+            zpath.replace(dst)
+            reporter.log(render(reporter.catalog, 'info.dkb_mod_zip_unpacked', {'zip': zpath.name, 'folder': target.name}))
+        except (ModZipError, zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError) as e:
+            reporter.warning('warn.dkb_mod_zip_refused', zip=zpath.name, detail=str(e))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def add_mod_main(options):
+    """--add-mod: copy the given zips into <dest>/mods/ and unpack them; nothing is rebuilt."""
+    rep = Reporter()
+    mods = options.dest / 'mods'
+    mods.mkdir(parents=True, exist_ok=True)
+    for z in options.add_mod:
+        if not z.is_file():
+            rep.warning('warn.dkb_mod_zip_refused', zip=z.name, detail='not a file')
+            return 1
+        if z.parent.resolve() != mods.resolve():
+            shutil.copy2(z, mods / z.name)
+    unpack_mod_zips(options.dest, rep)
+    rep.close()
+    return 0
+
 
 def main(options):
     rep = LauncherReporter() if getattr(options, 'prepare', False) else Reporter()
@@ -1515,6 +1603,8 @@ def main(options):
     except (OSError, ValueError, KeyError, TypeError, ImportError) as e:
         rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})
         result = 'failed'
+    if result == 'ok':
+        unpack_mod_zips(dest, rep)
     rep.emit('end', result=result, seconds=round(time.monotonic() - started, 1))
     rep.close()
     for lock in locks:

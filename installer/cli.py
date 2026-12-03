@@ -117,6 +117,8 @@ def main(argv=None):
     ap.add_argument('--dlss', choices=('accept', 'off'),
                     help='Bananza: accept: fetch NVIDIA DLSS (nvngx_dlss.dll and nvngx_dlssg.dll, installer/dlss.py) next to dkb.exe, having '
                          f'read and accepted NVIDIA\'s license of that release, {dlss.PAGE}; off: stop fetching it')
+    ap.add_argument('--add-mod', type=Path, action='append',
+                    help='copy a mod .zip into <dest>/mods/ and unpack it (repeatable); nothing is rebuilt')
     ap.add_argument('--jobs', type=int, default=6, help='Bananza worker limit (default 6)')
     ap.add_argument('--no-update-check', action='store_true',
                     help='do not ask GitHub for a newer release (also DKB_NO_UPDATE_CHECK=1)')
@@ -133,6 +135,9 @@ def main(argv=None):
 
     if args.delete_saves and not args.uninstall:
         ap.error('--delete-saves needs --uninstall')
+    if args.add_mod:
+        from .bananza import add_mod_main
+        return add_mod_main(args)
     if args.uninstall:
         from .bananza import uninstall_main
         return uninstall_main(args)

@@ -55,3 +55,13 @@ the folder when it is missing and shows it.
 A mod with an `exefs` folder (also under `atmosphere/contents/<title id>/`) holds patches of the game's code. They are
 not applied at run time: the log says `mods: <mod> has code patches (exefs); setup applies them`, and the setup will
 apply them when that part is written. Until then those mods only work for their RomFS files.
+
+## Zip files
+
+Mod sites ship .zip files and the game has no inflate, so setup unpacks them. Drop the zip in `mods/` and run setup (or the launcher's update), or run `python -m installer --dest <install folder> --add-mod Foo.zip` (repeatable), which copies the zip into `mods/` and unpacks it without rebuilding anything.
+
+- `mods/Foo.zip` becomes `mods/Foo/`. When every entry sits under one top-level folder other than `romfs`, `exefs`, `atmosphere` or `contents`, that folder is stripped (`Foo/romfs/...` becomes `mods/Foo/romfs/...`).
+- It is unpacked into a temporary folder inside `mods/` and renamed at the end, so an error leaves no half folder.
+- The zip then moves to `mods/.zips/`: it is kept, and not unpacked again.
+- A zip is refused (and stays in `mods/`, with a warning in the setup log) when an entry has an absolute path, a drive letter, a `..` part or is a symlink, when it holds more than 200,000 entries or 8 GiB unpacked, or when it is empty or broken.
+- When `mods/<zip name>/` already exists the zip is skipped with a warning; delete the folder to unpack again.
