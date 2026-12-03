@@ -73,6 +73,6 @@ body:
     id: log
     attributes:
       label: Log
-      description: Attach logs/dkb.log from the folder of dkb.exe (or the dkb binary on Linux). Copy it before you start the game again, because the next start renames it to dkb.1.log. Say if you changed dkb.ini, and paste the changed lines.
+      description: Attach logs/dkb.log from the folder of dkb.exe (or the dkb binary on Linux). Copy it before you start the game again, because the next start renames it to dkb.1.log. Say if you changed dkb.ini, and paste the changed lines. Or attach the zip from F1 > Advanced > Save bug report instead. It holds the logs, dkb.ini and the system info.
     validations:
       required: true

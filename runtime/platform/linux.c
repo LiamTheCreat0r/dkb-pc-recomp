@@ -1247,6 +1247,21 @@ int plat_exe_path(char *out, size_t cap) {
     return 1;
 }
 
+void plat_firmware_ids(char sys_vendor[64], char product[64], char board_vendor[64], char board[64]) {
+    char *out[4] = {sys_vendor, product, board_vendor, board};
+    static const char *const field[4] = {"sys_vendor", "product_name", "board_vendor", "board_name"};
+    for (int i = 0; i < 4; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "/sys/class/dmi/id/%s", field[i]);
+        out[i][0] = 0;
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (fgets(out[i], 64, f)) out[i][strcspn(out[i], "\r\n")] = 0;
+        else out[i][0] = 0;
+        fclose(f);
+    }
+}
+
 size_t plat_getenv(const char *name, char *out, size_t cap) {
     const char *v = getenv(name);
     size_t n = v ? strlen(v) : 0;

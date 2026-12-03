@@ -40,6 +40,7 @@ extern "C" {
 #include "input_map.h"
 #include "perfmon.h"
 #include "platform/platform.h"
+#include "report.h"
 #include "sysinfo.h"
 #include "ov.h"
 #include "ui/menu.h"
@@ -904,7 +905,7 @@ static bool settings_section(UiTextId title, const char *id, bool first = false)
 }
 
 static void row_dkb_preset(void) {
-    if (!strcmp(cfg_device_profile(), "deck")) {
+    if (strcmp(cfg_device_profile(), "desktop")) {   // any handheld profile (cfg.c PROFILES)
         opt_disable_next(UI_MENU_PRESET_DECK_ACTIVE);
         opt_button("DKB_PRESET", UI_MENU_PRESET, UI_MENU_PRESET_DECK_DESC);
         return;
@@ -1295,7 +1296,7 @@ static const char *action_value(const ActionNote &a, UiTextId done_text) {
 static void action_done(ActionNote &a, bool ok) { a = {plat_now_ns() + 3000000000ull, ok ? 1 : -1}; }
 
 static void tab_advanced(float scale) {
-    static ActionNote copy_note, log_note;
+    static ActionNote copy_note, log_note, report_note;
     opt_begin("##advanced", scale);
     opt_text(UI_MENU_ADV_WARNING, true);
 
@@ -1376,6 +1377,18 @@ static void tab_advanced(float scale) {
                    action_value(copy_note, UI_MENU_COPY_INFO_DONE))) {
         static char text[16384];
         action_done(copy_note, sysinfo_text(text, sizeof text) > 0 && plat_clipboard_set(text));
+    }
+    if (opt_button("##save_report", UI_MENU_SAVE_REPORT, UI_MENU_SAVE_REPORT_DESC,
+                   action_value(report_note, UI_MENU_SAVE_REPORT_DONE))) {
+        char zip[600], dir[600];
+        bool ok = report_save(zip, sizeof zip);
+        if (ok) {   // the folder with the zip
+            snprintf(dir, sizeof dir, "%s", zip);
+            char *s = strrchr(dir, '/');
+            if (s) *s = 0;
+            ok = open_folder(dir);
+        }
+        action_done(report_note, ok);
     }
     bool ask = opt_button("##reset", UI_MENU_RESET, UI_MENU_RESET_DESC);
     opt_end();

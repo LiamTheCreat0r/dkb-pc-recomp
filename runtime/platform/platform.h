@@ -420,6 +420,9 @@ static inline char *plat_last_sep(const char *path) {
 }
 // Environment variable as UTF-8 into out; its length, or 0 when unset, empty or too long for cap.
 size_t plat_getenv(const char *name, char *out, size_t cap);
+// The firmware's identity strings as UTF-8 (each cap 64): system vendor, product name, board vendor, board name. An
+// unknown one is "". Linux reads /sys/class/dmi/id, Windows the BIOS registry key, macOS gives none.
+void plat_firmware_ids(char sys_vendor[64], char product[64], char board_vendor[64], char board[64]);
 // The user's UI language as a BCP-47 tag ("ru-RU", "en-US"); "" when the system gives none. Valid for the process.
 const char *plat_ui_language(void);
 // The user's regional format (locale) as a BCP-47 tag; "" when the system gives none. Valid for the process.

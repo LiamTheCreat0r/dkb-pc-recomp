@@ -57,7 +57,9 @@ The line `vk: using gpu N: <name>` says which one ran.
 
 ## What to send back
 
-1. `logs\dkb.log` from each run. It contains no keys and no game files. The lines that matter most start with
+1. `logs\dkb.log` from each run, or the one zip that F1 > Advanced > Save bug report writes to `reports\` beside `dkb.exe`
+   (system info, all logs, `dkb.ini`, the input recording; your home folder shown as `~`; no saves or screenshots).
+   The log contains no keys and no game files. The lines that matter most start with
    `vk caps:` (GPU, driver, features and the fallbacks taken), `vk: gpu`, `validation` and `gfx_shader:`.
 2. GPU model, driver version, CPU, RAM, and whether it is a laptop. Copy system info in the settings menu's Advanced
    tab (F1) puts these and your changed settings on the clipboard. Say which game update you ran.
@@ -72,7 +74,7 @@ The line `vk: using gpu N: <name>` says which one ran.
 Build or install on Linux ([installer.md](installer.md), "Linux release"), in Desktop Mode. The game then runs in either
 mode; for Game Mode, add `dkb` from the install folder to Steam as a non-Steam game.
 
-The game recognises the Deck (LCD and OLED) and uses its device profile for every setting `dkb.ini` does not set:
+The game recognises the Deck (LCD and OLED) and uses its `deck` device profile for every setting `dkb.ini` does not set:
 fullscreen, the screen's own 1280x800 (16:10: the camera and interface take that shape), the game's own 3D scale,
 vsync and a 40 fps limit. These are starting points, not measurements. What helps most:
 
@@ -87,15 +89,25 @@ vsync and a 40 fps limit. These are starting points, not measurements. What help
    backgrounds reach them; pre-rendered cutscenes play stretched.
 
 `device_profile = desktop` in `dkb.ini` turns the profile off; `deck` turns it on elsewhere, to try the Deck's
-settings on a PC.
+settings on a PC. The same setting takes `ally`, `legiongo` and `claw` (below).
 
 ## Other handhelds
 
-The ROG Ally and Ally X, Legion Go and Go S, MSI Claw and similar Windows handhelds have no device profile yet: 0.6.0
-adds them, and their defaults should come from your numbers. Until then, start from `preset = lowspec` and
-`fps_limit = 40` in `dkb.ini`, and send the same measurements as for the Deck, with the model, the power mode (watts)
-and the Windows version. The settings menu (F1, or the controller shortcut in [controls.md](controls.md)) works with
-the built-in controls.
+The ROG Ally family (Ally, Ally X, the 2025 Xbox Allys), Lenovo Legion Go, Go 2 and Go S, and the MSI Claw (A1M, 7 AI+,
+8 AI+) have device profiles, picked on Windows and Linux from the firmware's board and product names (the log's
+`cfg: device profile` line says which and why; `desktop` with the strings it saw when none matched). Like the Deck's,
+they are defaults for every setting `dkb.ini` does not set, all fullscreen with vsync (`fifo`) and `render_scale = game`:
+
+| `device_profile` | Machines | `window_size` and `output_res` | `fps_limit` |
+|---|---|---|---|
+| `ally` | ROG Ally, Ally X, ROG Xbox Ally (X) | 1920x1080 (16:9 screen, no HUD overlay needed) | 40 |
+| `legiongo` | Legion Go, Go 2, Go S | 1280x800, as the Deck (16:10 screens) | 40 (the 144 Hz Legion Go and Go 2 judder at 40 without VRR; a measured rate will replace it) |
+| `claw` | MSI Claw A1M, 7 AI+, 8 AI+ | 1920x1080 (the 8 AI+'s 16:10 screen letterboxes it) | 40 |
+
+These are starting points, not measurements, and your numbers replace them. Send the same measurements as for the
+Deck, with the model, the power mode (watts), the Windows version, and the profile line from the log; `fps_limit` 30, 40,
+48 and 60 and `preset = lowspec` are the useful comparisons. `device_profile = desktop` turns the profile off. The
+settings menu (F1, or the controller shortcut in [controls.md](controls.md)) works with the built-in controls.
 
 ## Switches for the developer's questions
 

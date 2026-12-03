@@ -183,8 +183,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_PRESET_CUSTOM] = "Custom", [UI_MENU_PRESET_RECOMMENDED] = "Recommended", [UI_MENU_PRESET_MINIMUM] = "1 Minimum",
     [UI_MENU_PRESET_LOW] = "2 Low", [UI_MENU_PRESET_MEDIUM] = "3 Medium", [UI_MENU_PRESET_HIGH] = "4 High",
     [UI_MENU_PRESET_ULTRA] = "5 Ultra",
-    [UI_MENU_PRESET_DECK_ACTIVE] = "Steam Deck profile active",
-    [UI_MENU_PRESET_DECK_DESC] = "The Steam Deck profile supplies its own defaults. You can adjust individual settings. "
+    [UI_MENU_PRESET_DECK_ACTIVE] = "Handheld profile active",
+    [UI_MENU_PRESET_DECK_DESC] = "The handheld profile (device_profile) supplies its own defaults. You can adjust individual settings. "
                                  "To use performance presets, set device_profile to desktop and restart.",
     [UI_MENU_DLSS_MODE] = "Upscaler quality mode",
     [UI_MENU_DLSS_MODE_DESC] = "How far the 3D scene is scaled up by DLSS, FSR 3.1 or FSR 4: DLAA draws it at the output size, "
@@ -525,6 +525,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OPEN_LOG] = "Open log folder", [UI_MENU_OPEN_LOG_DESC] = "Shows the folder with the log files.",
     [UI_MENU_COPY_INFO] = "Copy system info",
     [UI_MENU_COPY_INFO_DESC] = "Copies GPU, driver, CPU, RAM and changed settings to the clipboard.",
+    [UI_MENU_SAVE_REPORT] = "Save bug report",
+    [UI_MENU_SAVE_REPORT_DESC] = "Writes a zip with the system info, logs and settings to the reports folder beside dkb.exe and shows it. Attach it to a GitHub issue.",
+    [UI_MENU_SAVE_REPORT_DONE] = "Saved",
     [UI_MENU_COPY_INFO_DONE] = "Copied", [UI_MENU_ACTION_FAILED] = "did not work",
     [UI_MENU_RESET] = "Reset all settings to defaults", [UI_MENU_RESET_DESC] = "Applies to every tab.",
     [UI_MENU_RESET_CONFIRM] = "Reset every setting to its default?", [UI_MENU_RESET_YES] = "Reset",
@@ -682,8 +685,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_PRESET_CUSTOM] = "Свои настройки", [UI_MENU_PRESET_RECOMMENDED] = "Рекомендуемый",
     [UI_MENU_PRESET_MINIMUM] = "1 Минимальный", [UI_MENU_PRESET_LOW] = "2 Низкий", [UI_MENU_PRESET_MEDIUM] = "3 Средний",
     [UI_MENU_PRESET_HIGH] = "4 Высокий", [UI_MENU_PRESET_ULTRA] = "5 Ультра",
-    [UI_MENU_PRESET_DECK_ACTIVE] = "Активен профиль Steam Deck",
-    [UI_MENU_PRESET_DECK_DESC] = "Профиль Steam Deck задаёт свои значения по умолчанию. Отдельные параметры можно менять вручную. "
+    [UI_MENU_PRESET_DECK_ACTIVE] = "Активен профиль портативного устройства",
+    [UI_MENU_PRESET_DECK_DESC] = "Профиль портативного устройства (device_profile) задаёт свои значения по умолчанию. Отдельные параметры можно менять вручную. "
                                  "Чтобы выбирать наборы настроек, задайте для device_profile значение desktop и перезапустите игру.",
     [UI_MENU_DLSS_MODE] = "Режим качества апскейлера",
     [UI_MENU_DLSS_MODE_DESC] = "Во сколько раз DLSS, FSR 3.1 или FSR 4 увеличивают 3D-сцену: DLAA рисует её в размере "
@@ -1032,6 +1035,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OPEN_LOG] = "Открыть папку журналов", [UI_MENU_OPEN_LOG_DESC] = "Показывает папку с файлами журнала.",
     [UI_MENU_COPY_INFO] = "Копировать сведения о системе",
     [UI_MENU_COPY_INFO_DESC] = "Копирует в буфер обмена видеокарту, драйвер, процессор, память и изменённые настройки.",
+    [UI_MENU_SAVE_REPORT] = "Сохранить отчёт об ошибке",
+    [UI_MENU_SAVE_REPORT_DESC] = "Пишет zip со сведениями о системе, журналами и настройками в папку reports рядом с dkb.exe и показывает её. Приложите его к задаче на GitHub.",
+    [UI_MENU_SAVE_REPORT_DONE] = "Сохранено",
     [UI_MENU_COPY_INFO_DONE] = "Скопировано", [UI_MENU_ACTION_FAILED] = "не получилось",
     [UI_MENU_RESET] = "Сбросить все настройки", [UI_MENU_RESET_DESC] = "Действует на все вкладки.",
     [UI_MENU_RESET_CONFIRM] = "Сбросить все настройки к значениям по умолчанию?", [UI_MENU_RESET_YES] = "Сбросить",
@@ -1215,8 +1221,8 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_PRESET_MEDIUM] = "3 中",
     [UI_MENU_PRESET_HIGH] = "4 高",
     [UI_MENU_PRESET_ULTRA] = "5 极高",
-    [UI_MENU_PRESET_DECK_ACTIVE] = "Steam Deck 配置已启用",
-    [UI_MENU_PRESET_DECK_DESC] = "Steam Deck 配置有自己的默认值。可以单独调整各项设置。要使用性能预设，请把 device_profile 设为 desktop 并重启。",
+    [UI_MENU_PRESET_DECK_ACTIVE] = "掌机配置已启用",
+    [UI_MENU_PRESET_DECK_DESC] = "掌机配置（device_profile）有自己的默认值。可以单独调整各项设置。要使用性能预设，请把 device_profile 设为 desktop 并重启。",
     [UI_MENU_DLSS_MODE] = "超分质量模式",
     [UI_MENU_DLSS_MODE_DESC] = "DLSS、FSR 3.1 或 FSR 4 把 3D 场景放大的程度：DLAA 以输出尺寸绘制，超高性能只以三分之一绘制。仅在 3D 场景分辨率为自动时使用。下次启动生效。",
     [UI_MENU_DLSS_MODE_DLAA] = "DLAA（原生）",
@@ -1607,6 +1613,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OPEN_LOG_DESC] = "显示存放日志文件的文件夹。",
     [UI_MENU_COPY_INFO] = "复制系统信息",
     [UI_MENU_COPY_INFO_DESC] = "把显卡、驱动、CPU、内存和改动过的设置复制到剪贴板。",
+    [UI_MENU_SAVE_REPORT] = "保存错误报告",
+    [UI_MENU_SAVE_REPORT_DESC] = "把系统信息、日志和设置打包成 zip，保存到 dkb.exe 旁的 reports 文件夹并打开它。请把它附在 GitHub issue 上。",
+    [UI_MENU_SAVE_REPORT_DONE] = "已保存",
     [UI_MENU_COPY_INFO_DONE] = "已复制",
     [UI_MENU_ACTION_FAILED] = "未成功",
     [UI_MENU_RESET] = "重置所有设置为默认值",

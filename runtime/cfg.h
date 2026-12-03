@@ -26,8 +26,12 @@ unsigned cfg_version(void);
 int cfg_from_env(const char *name);
 // 1 when the player set name (the environment or dkb.ini), 0 when cfg_get gives a device profile's default or NULL.
 int cfg_is_set(const char *name);
-// The device profile in use, "deck" or "desktop" (DKB_DEVICE_PROFILE, else what the machine is).
+// The device profile in use: "desktop", "deck", "ally", "legiongo" or "claw" (DKB_DEVICE_PROFILE, else what the machine is).
+// Any name but "desktop" is a handheld profile.
 const char *cfg_device_profile(void);
+// The handheld profile (1 deck, 2 ally, 3 legiongo, 4 claw; 0 none) that firmware strings name: system vendor and product,
+// board vendor and board name, "" where unknown. Pure, for tests.
+int cfg_profile_match(const char *sys_vendor, const char *product, const char *board_vendor, const char *board);
 // vk_dlss.c loads NGX in Windows builds. Presets and menu choices can offer DLSS in those builds.
 #ifdef _WIN32
 #define CFG_HAS_DLSS 1

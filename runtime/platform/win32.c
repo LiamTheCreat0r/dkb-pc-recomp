@@ -1625,6 +1625,20 @@ size_t plat_getenv(const char *name, char *out, size_t cap) {
     return m ? (size_t)m - 1 : 0;
 }
 
+void plat_firmware_ids(char sys_vendor[64], char product[64], char board_vendor[64], char board[64]) {
+    char *out[4] = {sys_vendor, product, board_vendor, board};
+    static const wchar_t *const value[4] = {L"SystemManufacturer", L"SystemProductName", L"BaseBoardManufacturer",
+                                            L"BaseBoardProduct"};
+    for (int i = 0; i < 4; i++) {
+        wchar_t w[64];
+        DWORD n = sizeof w;
+        out[i][0] = 0;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", value[i], RRF_RT_REG_SZ, NULL, w, &n) ||
+            !WideCharToMultiByte(CP_UTF8, 0, w, -1, out[i], 64, NULL, NULL))
+            out[i][0] = 0;
+    }
+}
+
 uint32_t plat_thread_id(void) { return GetCurrentThreadId(); }
 
 const char *plat_ui_language(void) {

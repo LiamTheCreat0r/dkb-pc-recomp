@@ -1268,6 +1268,10 @@ int plat_exe_path(char *out, size_t cap) {
     return snprintf(out, cap, "%s", p) < (int)cap;
 }
 
+void plat_firmware_ids(char sys_vendor[64], char product[64], char board_vendor[64], char board[64]) {
+    sys_vendor[0] = product[0] = board_vendor[0] = board[0] = 0;
+}
+
 size_t plat_getenv(const char *name, char *out, size_t cap) {
     const char *v = getenv(name);
     size_t n = v ? strlen(v) : 0;

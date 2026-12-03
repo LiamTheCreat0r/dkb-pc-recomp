@@ -297,7 +297,7 @@ frame time, so turn them on one at a time and compare.
 
 `preset = lowspec` in `dkb.ini` (or `DKB_PRESET=lowspec`) sets these defaults, the values of the fork's v1.1.0 `dkb.ini`.
 Like the numbered presets, they sit below the environment and `dkb.ini`, so any key you set yourself wins; it changes
-nothing about the resolution, upscaler or frame rate limit. The Steam Deck profile ignores it. It is not a menu row.
+nothing about the resolution, upscaler or frame rate limit. A device profile (Steam Deck and the other handhelds) ignores it. It is not a menu row.
 
 ```ini
 astc = gpu

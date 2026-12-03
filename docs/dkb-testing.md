@@ -380,8 +380,9 @@ only while `scene_res` is `auto`: a `scene_res` the player set wins. `dlss_prese
 used here define the render presets K, L and M only). `dkb.log` says `Bananza resolution: dlss_mode = ...`.
 
 `preset` (`DKB_PRESET`, `custom|recommended|1|2|3|4|5|lowspec`, read at start, F1 "Performance preset") is a defaults table
-layered like the Steam Deck profile (`cfg.c` `PRESETS`): below the environment and `dkb.ini`, above the built-in
-defaults, so an option the player set by hand wins. `custom` (the default) changes nothing; the Steam Deck profile
+layered like the device profiles (`cfg.c` `PRESETS`): below the environment and `dkb.ini`, above the built-in
+defaults, so an option the player set by hand wins. `custom` (the default) changes nothing; a device profile (Steam Deck, ROG Ally,
+Legion Go, MSI Claw)
 keeps its own table and ignores the preset. `recommended` takes the lowest of three levels, from the largest
 device-local Vulkan heap (under 4.8 GiB 1, 6.7 GiB 2, 9.7 GiB 3, 11.5 GiB 4, else 5), the RAM (under 10.7 GiB 1, 22.5 GiB 4,
 else 5) and the logical processors the process may use (4 or fewer 2, under 8 3, under 12 4, else 5), at most 2 on an
@@ -514,6 +515,10 @@ Open an issue with the issue form, or comment on [#3](https://github.com/Lucas-b
 - how far the game got and what you did just before it stopped;
 - the log, `logs\dkb.log` next to `dkb.exe` (`logs\dkb.log` in builds before the rename), as an attachment. After a crash, copy it before you start the game
   again: the next run renames it to `dkb.1.log`.
+  Or attach one zip instead: F1 > Advanced > Save bug report writes `reports\dkb-report-<date>-<time>.zip` beside
+  `dkb.exe` and opens the folder. It holds the system info, every `dkb*.log` (each cut to its last 32 MiB), `dkb.ini` and
+  the input recording when `DKB_INPUT_RECORD` names one, with your home folder replaced by `~`. No saves, screenshots
+  or shader dumps go in.
 
 Never attach game files, keys, builds or the shader cache, and never paste key values into a log or an issue.
 A crash also writes a minidump, `logs\crash-<pid>-<tick>.dmp` (the log's `minidump:` line names it; the newest five

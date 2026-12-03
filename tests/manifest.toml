@@ -723,6 +723,18 @@ area = "os"
 cmd = ["{python}", "tests/input_script_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "report"
+tier = 1
+area = "os"
+cmd = ["{python}", "tests/report_test.py", "--cc", "{cc}"]
+
+[[test]]
+name = "cfg-profile"
+tier = 1
+area = "os"
+cmd = ["{python}", "tests/cfg_profile_test.py", "--cc", "{cc}"]
+
+[[test]]
 name = "controller-hold"
 tier = 1
 area = "os"
