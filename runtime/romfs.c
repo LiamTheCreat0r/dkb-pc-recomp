@@ -622,6 +622,19 @@ static void keys_prompts_init(void) {
     char spec[5], keys[5], dir[2100], manifest[2200];
     input_map_face_spec_cfg(input_pad_layout_pick(layout, 0), spec);
     const char *style = cfg_value("DKB_PAD_PROMPTS");
+    if (!strcasecmp(style, "keyboard")) {   // the key each button has, from tools/dkb_ps_prompts.py --keyboard
+        if (snprintf(dir, sizeof dir, "%s/romfs-patches-keyboard", index_dir) < (int)sizeof dir &&
+            snprintf(manifest, sizeof manifest, "%s/manifest.tsv", dir) < (int)sizeof manifest &&
+            plat_file_exists(manifest)) {
+            int loaded = font_overlay_load(dir);
+            if (loaded >= 0)
+                rt_log("RomFS overlay: %s", loaded ? "keyboard prompts (the keys bound when it was made)" : "keyboard prompts failed their check; Switch prompts stay");
+            return;
+        }
+        rt_log("RomFS overlay: pad_prompts = keyboard, but %s/romfs-patches-keyboard has no manifest.tsv (tools/dkb_ps_prompts.py "
+               "--keyboard); Switch prompts stay", index_dir);
+        return;
+    }
     // Explicit letter styles choose the lettering independently of the layout. Automatic and older settings retain
     // their original letter selection, including the combined xbox_prompts layout.
     int nintendo_letters = !strcasecmp(style, "nintendo") ||

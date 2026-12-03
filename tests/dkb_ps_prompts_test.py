@@ -234,6 +234,48 @@ class PsPromptsTest(unittest.TestCase):
         for bad in ('AABX', 'ABX', 'abxy'):
             self.assertRaises(ValueError, T.keys_spec, bad)
 
+    def test_binding_labels(self):   # --keyboard: the first key of each bind_ line over the defaults
+        d = T.binding_labels()
+        self.assertEqual(d, {'A': 'E', 'B': '⇧', 'X': 'SP', 'Y': 'M1', 'L': 'Q', 'R': 'R', 'ZL': 'M2', 'ZR': 'F',
+                             'PLUS': 'TB', 'MINUS': 'M'})
+        ini = '\n'.join(['[input]', '# bind_A = key:z', 'bind_a = pad:south, key:Num_Add', 'bind_B = key:default, key:g',
+                         'bind_X = pad:west', 'bind_Y = key:f12', 'bind_ZL = key:nonsense', 'bind_ZR = key:left',
+                         'bind_ZR = key:default'])
+        e = T.binding_labels(ini)
+        self.assertEqual((e['A'], e['B'], e['Y'], e['ZR']), ('N+', '⇧', 'F12', 'F'))
+        self.assertNotIn('X', e)    # a line with no key: entry: no key
+        self.assertNotIn('ZL', e)   # a key with no label is left out
+        self.assertEqual(e['L'], 'Q')
+
+    def test_keyboard_labels_never_overlap(self):   # cut-outs are clockwise and share no area, or the plate would refill
+        for ch in T.GLYPH_ROWS:
+            lit = sum(r.count('#') for r in T.GLYPH_ROWS[ch])
+            for label in (ch, ch + ch, ch + ch + ch):
+                cs = T.label_contours(label, 1318, 745, 1250, 1100)
+                self.assertTrue(all(T.area([p for _, p in c]) < 0 for c in cs), label)
+                self.assertAlmostEqual(sum(-T.area([p for _, p in c]) for c in cs) / (lit * len(label)),
+                                       min(170, 1250 / (6 * len(label) - 1), 1100 / 7) ** 2, delta=1)
+        for name in T.KEY_LABELS:
+            self.assertTrue(T.key_label(name), name)
+
+    def test_keyboard_font_shows_labels_on_their_plates(self):
+        out = T.keyboard_font(self.font, {'A': 'E', 'ZL': 'M2', 'PLUS': 'F12'})
+        cff = T.Cff(T.sfnt_tables(out)[b'CFF '])
+        gid = {code: T.cmap_lookup(T.sfnt_tables(out)[b'cmap'], code) for code in CODES}
+        for code in CODES:
+            if code in (0xE0E0, 0xE0E6, 0xE0EF):
+                continue
+            self.assertEqual(cff.charstrings[gid[code]], self.cff.charstrings[self.gid[code]], hex(code))
+        for code in (0xE0E0, 0xE0E6, 0xE0EF):
+            _, contours = cff.glyph(gid[code])
+            _, original = self.cff.glyph(self.gid[code])
+            self.assertIn(T.plate_of(original), [T.plate_of(contours)])
+            self.assertGreater(len(contours), 1)
+            for c in contours:
+                if c is not T.plate_of(contours):
+                    self.assertLess(T.area([p for _, p in c]), 0)
+        self.assertEqual(T.keyboard_font(self.font, {'A': 'E'}), T.keyboard_font(self.font, {'A': 'E'}))
+
     def test_generate_end_to_end(self):
         try:
             T.zstd_compress(b'probe')

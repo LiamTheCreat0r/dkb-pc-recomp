@@ -124,6 +124,27 @@ Each face-button symbol names the button that does it, so it follows `pad_layout
 
 Every prompt is a glyph of one font, `scft/NinDev-HardKey.bfotf`, the same in each `Font/Font*.Nin_Ounce_NVN2.bfarc.zs`: an irregular plate with the button's letter cut out of it (`tools/dkb_prompt_survey.py` found it). The setup runs `tools/dkb_ps_prompts.py`, which keeps each plate of the user's own font and cuts the PlayStation symbol into it instead of the letter: the symbols, the 1 and the 2 are drawn by the tool, and the L and R are the game's, from its ZL and ZR glyphs. It writes `romfs-patches-ps` and `romfs-patches-ps-nintendo`, and `romfs-patches-ps-senw` and `romfs-patches-ps-eswn` for the two mixes (the positions of A, B, X and Y: south, east, west, north), next to `romfs-index.bin`; `runtime/romfs.c` (`ps_prompts_init`) loads the one for the face buttons in effect next to the other overlays, which replace no Font archive. The D-pad, the sticks, Home and the controller pictures stay as the game draws them.
 
+## Keyboard prompts (Bananza)
+
+`pad_prompts = keyboard` (set in `dkb.ini`; the F1 menu does not list it) makes every A, B, X, Y, L, R, ZL, ZR, + and - prompt show the first key bound to that button in F1 > Controls > Mouse & Keyboard, so a player on mouse and keyboard reads `E` where the game says A. It takes effect at the next start.
+
+The overlay is made for the bindings of the moment and the runtime builds nothing, so after rebinding run `.venv-py314\Scripts\python tools\dkb_ps_prompts.py --romfs <install>\romfs --out build\<version>\romfs-patches-keyboard --keyboard dkb.ini` (a few seconds; the game looks for `romfs-patches-keyboard` next to `romfs-index.bin`). The setup does not make it. Without it the log says `pad_prompts = keyboard, but ... has no manifest.tsv` and the Switch prompts stay. `--keyboard` with no file uses the default keys.
+
+Labels are drawn by the tool in a 5x7 pixel font, one to three characters per plate, from the first `key:` entry of the button's `bind_` line (`key:default` stands for the default keys; a line with no `key:` entry leaves the button its Switch glyph):
+
+| Key | Label | Key | Label |
+|---|---|---|---|
+| a-z, 0-9 | the character | space | SP |
+| tab | TB | enter, backspace | EN, BS |
+| lshift, rshift | hollow up arrow | lctrl, rctrl | CT |
+| lalt, capslock | AL, CL | up, down, left, right | arrows |
+| mouse_l, mouse_r, mouse_m | M1, M2, M3 | mouse_x1, mouse_x2 | M4, M5 |
+| f2 to f7, f9, f12 | F2 to F7, F9, F12 | num0 to num9 | N0 to N9 |
+| num_add, num_sub, num_mul, num_div, num_decimal | N+, N-, N*, N/, N. | insert, delete, home, end | IN, DL, HM, ED |
+| pageup, pagedown | PU, PD | minus, equals, brackets, semicolon, apostrophe, comma, period, slash, backslash, grave | - = [ ] ; ' , . / \ ` |
+
+The D-pad, stick clicks, diamonds and controller pictures stay as the game draws them.
+
 ## Window keys
 
 | Key | Gamepad | Action |
