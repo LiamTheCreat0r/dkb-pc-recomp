@@ -23,6 +23,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Homebrew packages
-        run: brew install llvm sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd
+        run: brew install llvm sdl3 molten-vk vulkan-headers vulkan-loader opus libvpx zstd spirv-cross
       - name: Compile gate
         run: python tools/ci/compile_gate.py --cc /opt/homebrew/opt/llvm/bin/clang --out build/ci-gate
