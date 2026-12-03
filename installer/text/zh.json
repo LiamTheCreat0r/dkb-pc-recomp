@@ -322,6 +322,8 @@
  "warn.dkb_mod_zip_refused": "模组压缩包 {zip} 未解压：{detail}。它仍留在 mods/ 中；请修复或删除。",
  "warn.dkb_mod_zip_exists": "模组压缩包 {zip} 未解压：文件夹 mods/{folder} 已存在。删除该文件夹后可再次解压。",
  "info.dkb_mod_zip_unpacked": "模组压缩包 {zip} 已解压到 mods/{folder}；压缩包已移至 mods/.zips/。",
+ "warn.dkb_exefs_patch_skipped": "代码补丁 {mod}/{file} 已跳过：{detail}。",
+ "info.dkb_exefs_patch_applied": "代码补丁 {mod}/{file} 已应用到 {module}：{writes} 处写入，{bytes} 字节。",
  "dkb.ui.dlss": "从 NVIDIA 下载 NVIDIA DLSS（约 56 MB，用于 dlss 超分辨率；仅限 NVIDIA RTX）",
  "dkb.ui.dlss_title": "NVIDIA RTX SDK 许可协议",
  "dkb.ui.dlss_intro": "DLSS 只以 NVIDIA 自有的库形式提供，本项目不附带。安装程序会从 NVIDIA 在 GitHub 上的仓库下载 DLSS {release} 的 nvngx_dlss.dll，按已知哈希校验后，连同本许可协议放在 dkb.exe 旁边。DLSS 需要 NVIDIA RTX 显卡。请阅读下方 NVIDIA 的许可协议；只有接受后才会下载。",

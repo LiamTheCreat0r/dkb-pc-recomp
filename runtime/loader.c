@@ -119,6 +119,24 @@ static size_t lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, si
 
 typedef struct { uint32_t file_off, mem_off, size, csize; int compressed; } Seg;
 
+// Writes the mod patches of `module` that fall in image offsets [lo, lo + n) into dst (dst[0] is offset lo) and returns
+// how many bytes it wrote. Setup refuses patches outside the image; a table that says otherwise is fatal.
+static uint64_t patch_range(const char *module, uint32_t lo, uint64_t n, uint8_t *dst, uint64_t image, int *writes) {
+    uint64_t bytes = 0;
+    for (int i = 0; i < rt_mod_patch_count; i++) {
+        const RtModPatch *p = &rt_mod_patches[i];
+        if (strcmp(p->module, module)) continue;
+        if ((uint64_t)p->offset + p->size > image) rt_fatal("loader: mod patch at %s+%#x lies outside the image", module, p->offset);
+        uint64_t a = p->offset > lo ? p->offset : lo, b = (uint64_t)p->offset + p->size;
+        if (b > lo + n) b = lo + n;
+        if (a >= b) continue;
+        memcpy(dst + (a - lo), p->data + (a - p->offset), (size_t)(b - a));
+        bytes += b - a;
+        if (writes) ++*writes;
+    }
+    return bytes;
+}
+
 static uint64_t nso_segments(const uint8_t *raw, size_t len, const char *name, Seg seg[3]) {
     if (len < 0x100 || memcmp(raw, "NSO0", 4)) rt_fatal("loader: %s is not an NSO", name);
     uint32_t flags = *(const uint32_t *)(raw + 0xC);
@@ -292,6 +310,12 @@ static void load_module(Mod *m, const char *dir, const RtLayoutEntry *lay) {
         m->seg_size[i] = seg[i].size;
     }
     free(raw);
+    // Mod code patches go in after the ExeFS hash check and before relocation and sealing, so the dynamic section, the
+    // literals the lifted code loads and DT_INIT all see them.
+    int writes = 0;
+    uint64_t patched = patch_range(lay->name, 0, size, (uint8_t *)(uintptr_t)lay->base, size, &writes);
+    if (writes)
+        rt_log("loader: %d mod patch writes applied to %s (%llu bytes)", writes, lay->name, (unsigned long long)patched);
     m->pub.name = lay->name;
     m->pub.base = lay->base;
     m->pub.size = size;
@@ -603,6 +627,7 @@ static void check_segments(const char *dir) {
             uint8_t *buf = malloc(seg[s].size ? seg[s].size : 1);
             if (!buf) rt_fatal("probe: allocation");
             nso_segment(raw, &seg[s], buf, m->pub.name, s);
+            patch_range(m->pub.name, seg[s].mem_off, seg[s].size, buf, m->pub.size, NULL);   // the mods' bytes are expected
             if (memcmp(buf, (const void *)(uintptr_t)(m->pub.base + seg[s].mem_off), seg[s].size)) same = 0;
             free(buf);
         }

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import layout as layouts
 from . import state as statefile
+from . import exefs_patch
 from . import ini
 from . import dlss
 from . import fsr4
@@ -534,6 +535,8 @@ def preflight(layout, options, dest, temp, rep):
 
 
 class BananzaContext(Context):
+    patch_key = None   # set by Lift.key: the fingerprint of the mods' code patches (installer/exefs_patch.py), None without
+
     def save(self):
         plain_outputs(self)
         ensure_plain(self.dest / STATE)
@@ -893,7 +896,9 @@ class Lift(Step):
     id, transient = 'lift', True
 
     def key(self, ctx):
-        return digest(ctx.keys['dkb_data'], source_key(ctx.layout, 'recomp'))
+        # The mods' code patches (installer/exefs_patch.py): a changed set lifts and builds again, none keeps the old key.
+        patches = ctx.patch_key = exefs_patch.patch_key(ctx.dest)   # once per run: Lift.run reuses it
+        return digest(ctx.keys['dkb_data'], source_key(ctx.layout, 'recomp'), *([patches] if patches else []))
 
     def current(self, ctx, record):
         gen = ctx.temp / 'gen'
@@ -911,9 +916,20 @@ class Lift(Step):
         gen = ctx.temp / 'gen'
         plain_outputs(ctx)
         gen.mkdir(parents=True, exist_ok=True)
-        run_tool(ctx, self.id, [ctx.layout.python, ctx.layout.recomp / 'gen.py', '--exefs', ctx.dest / 'exefs',
+        exefs, table = ctx.dest / 'exefs', ctx.layout.recomp / f"patches-{ctx.info['game']}.txt"
+        applied = []
+        if ctx.patch_key:
+            # The lifter reads a patched copy; the installed ExeFS (and the hashes the game checks) stay the original.
+            # The writes also go to gen/exefs_patches.json, which the game build bakes in for the guest memory.
+            patched = ctx.temp / 'exefs-patched'
+            owned_dir(ctx, patched)
+            applied = exefs_patch.apply(ctx.dest, exefs, patched, table, ctx.reporter)
+            if applied:
+                exefs = patched
+        run_tool(ctx, self.id, [ctx.layout.python, ctx.layout.recomp / 'gen.py', '--exefs', exefs,
                                  '--out', gen, '--modules', 'main,sdk', '--jobs', ctx.options.jobs,
-                                 '--patches', ctx.layout.recomp / f"patches-{ctx.info['game']}.txt"])
+                                 '--patches', table])
+        exefs_patch.write_table(gen, applied)
         manifest = json.loads((gen / 'main' / 'manifest.json').read_text(encoding='utf-8'))
         if ctx.info['game'] == GAME and manifest.get('stats', {}).get('patched_sites', 0) < 1:
             raise InstallError('dkb.patches_missing')
@@ -1588,6 +1604,7 @@ def main(options):
         elif ctx.state.get('dlss') not in (None, dlss.TAG):
             ctx.state.pop('dlss', None)   # accepted for another release: its license is to be accepted again
             rep.warning('warn.dkb_dlss_new_release', release=dlss.TAG)
+        unpack_mod_zips(dest, rep)   # before the steps: a zip's code patches count in this run
         steps = all_steps()
         rep.emit('start', release=layout.release, mode=ctx.mode, dev=layout.dev, dest=str(dest), log=str(log),
                  game=info['game'], game_exe='dkb' + EXE, steps=[s.id for s in steps])

@@ -52,9 +52,49 @@ the folder when it is missing and shows it.
 
 ## Code patches (exefs)
 
-A mod with an `exefs` folder (also under `atmosphere/contents/<title id>/`) holds patches of the game's code. They are
-not applied at run time: the log says `mods: <mod> has code patches (exefs); setup applies them`, and the setup will
-apply them when that part is written. Until then those mods only work for their RomFS files.
+A mod can patch the game's code in the formats Switch emulators use. Patches are not applied at run time (the game is
+recompiled C): setup applies them to a copy of the ExeFS before it generates the C, then builds the game from that. The
+log says `mods: <mod> has code patches (exefs); setup applies them`.
+
+Where the files go (any of these, in each mod):
+
+- `<mod>/exefs/`, also `<mod>/atmosphere/contents/<title id>/exefs/` and `<mod>/contents/<title id>/exefs/`;
+- `<mod>/atmosphere/exefs_patches/<patch name>/` (Atmosphère's layout).
+
+Formats:
+
+- IPS (`PATCH` ... `EOF`) and IPS32 (`IPS32` ... `EEOF`), named `<build id>.ips`: the build id of the module the patch is
+  for, in hex. The name may leave off the trailing zero digits, as the emulators allow.
+- IPSwitch text patches (`.pchtxt`): `@nsobid-<build id>`, `@enabled` and `@disabled` blocks, `@flag offset_shift`,
+  `@stop`, lines `OFFSET VALUE` with hex bytes (in the order written) or a quoted string, `//` and `#` comments.
+
+Offsets are Eden's: they count from the start of the NSO, whose header is 0x100 bytes, so code at module offset `X`
+is at `X + 0x100` in an IPS file (a `.pchtxt` usually says `@flag offset_shift 0x100` and lists module offsets).
+
+How setup applies them:
+
+- The enabled mods apply from the lowest priority to the highest, so the highest wins where bytes overlap. Turn a patch
+  off by disabling its mod (F1 > Mods, or `mods_disabled`) and running setup again. Setup remembers the patch set (file
+  names, contents, order); when it changes, setup generates the C and builds the game again, which takes the whole
+  build time. An unchanged set keeps the build.
+- The installed ExeFS is never changed; the patched copy lives in setup's work folder.
+- A patch file that cannot apply is skipped with a warning, and the rest still apply (a file never half applies):
+  a build id that matches no module of this game version, a module setup does not compile (only `main` and `sdk`), a
+  broken file or one over 16 MiB, a write outside the module image or in a gap or `.bss`, a write across two segments,
+  or a write that changes an instruction the game's own patch table (`recomp/patches-*.txt`) patches, since the
+  generator checks those words. A whole replacement `main` or `sdk` in an `exefs` folder is not supported either (the
+  setup says so).
+- Writes into `.text`, `.rodata` and `.data` all work: setup gives the lifter the patched code, and bakes every write
+  into the game, which copies them into the module's memory right after it loads the original ExeFS (the log says
+  `loader: N mod patch writes applied to <module>`). That is how a patch that changes a constant the code loads, a
+  string or a table takes effect. A write onto a slot that has a relocation is overwritten by the relocation.
+- Setup logs each applied file with its number of writes and bytes.
+- A patch cannot grow the module: the size is fixed.
+- A patch inside an `sdk` function the runtime replaces with its own (`runtime/hostfn.c`, `HOST_OVERRIDE`) does nothing:
+  the call never reaches the game's code.
+- `mods_order` and `mods_disabled` are read as the game reads them: the environment (`DKB_MODS_ORDER`,
+  `DKB_MODS_DISABLED`) first, then `dkb.ini`, where the last line of a key wins.
+- A zip with patches is unpacked first (see below), so its patches count in the same run.
 
 ## Zip files
 

@@ -339,6 +339,8 @@
  "warn.dkb_mod_zip_refused": "Архив мода {zip} не распакован: {detail}. Он остался в mods/; исправьте или удалите его.",
  "warn.dkb_mod_zip_exists": "Архив мода {zip} не распакован: папка mods/{folder} уже существует. Удалите папку, чтобы распаковать архив снова.",
  "info.dkb_mod_zip_unpacked": "Архив мода {zip} распакован в mods/{folder}; архив перемещён в mods/.zips/.",
+ "warn.dkb_exefs_patch_skipped": "Патч кода {mod}/{file} пропущен: {detail}.",
+ "info.dkb_exefs_patch_applied": "Патч кода {mod}/{file} применён к {module}: записей {writes}, байт {bytes}.",
  "dkb.ui.dlss": "Скачать NVIDIA DLSS с сервера NVIDIA (около 63 МБ, для апскейлера dlss и DLSS Frame Generation; только NVIDIA RTX)",
  "dkb.ui.dlss_title": "Лицензия NVIDIA RTX SDKs",
  "dkb.ui.dlss_intro": "DLSS поставляется только в виде собственной библиотеки NVIDIA, которую этот проект не распространяет. Установка скачает nvngx_dlss.dll и nvngx_dlssg.dll (генерация кадров DLSS) из релиза DLSS {release} из репозитория NVIDIA на GitHub, сверит их с известными хэшами и положит рядом с dkb.exe вместе с этой лицензией. Для DLSS нужна видеокарта NVIDIA RTX. Прочитайте лицензию NVIDIA ниже; загрузка будет выполнена, только если вы её примете.",

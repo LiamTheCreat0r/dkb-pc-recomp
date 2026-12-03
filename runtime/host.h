@@ -281,6 +281,11 @@ uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len);   //
 typedef struct { const char *file, *sha256; } RtFileHash;
 extern const RtFileHash rt_exefs_sha256[];                 // tools/data/expected-<version>.json "exefs_sha256"
 extern const int rt_exefs_sha256_count;
+// Code patches of mods (installer/exefs_patch.py, docs/mods.md): bytes written into a module's guest image right after
+// it is loaded. Setup records them in gen/exefs_patches.json; the table is empty (count 0) without patches.
+typedef struct { const char *module; uint32_t offset, size; const uint8_t *data; } RtModPatch;
+extern const RtModPatch rt_mod_patches[];
+extern const int rt_mod_patch_count;
 extern const char rt_default_exefs[], rt_default_romfs[], rt_default_profile[];
 extern const int rt_game_version;                          // the game build: 111 (1.1.1), 121 (1.2.1) or 143 (1.4.3)
 extern const char rt_game_target[];                        // build target, including dkb100 and dkb458752
