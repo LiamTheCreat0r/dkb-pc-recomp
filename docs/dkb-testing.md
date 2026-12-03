@@ -514,6 +514,11 @@ Open an issue with the issue form, or comment on [#3](https://github.com/Lucas-b
   `dkb.exe` and opens the folder. It holds the system info, every `dkb*.log` (each cut to its last 32 MiB), `dkb.ini` and
   the input recording when `DKB_INPUT_RECORD` names one, with your home folder replaced by `~`. No saves, screenshots
   or shader dumps go in.
+- for a bug you can repeat: a scenario folder. Set Input recording in F1 > Advanced (or `DKB_INPUT_RECORD=<file>`), play
+  to the bug and quit the game; `scenarios/<date>-<time>/` beside `dkb.exe` then holds the input with its `wait file`
+  lines, the save you started from and a `scenario.toml`. Zip it and attach it (it has your save, no game files).
+  To replay one: `python tools/scenario.py path/to/that/folder --build build/dkb100` ([controls.md](controls.md),
+  "Scripted input").
 
 Never attach game files, keys, builds or the shader cache, and never paste key values into a log or an issue.
 A crash also writes a minidump, `logs\crash-<pid>-<tick>.dmp` (the log's `minidump:` line names it; the newest five

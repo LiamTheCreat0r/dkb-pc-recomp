@@ -24,6 +24,7 @@
 #include "ui/menu.h"
 #include "vk.h"
 #include "platform/platform.h"
+#include "scenario_save.h"
 #include "switch_rumble.h"
 #include "switch2.h"
 #ifdef _WIN32
@@ -105,7 +106,10 @@ static int wait_armed = -1;          // the wait line being waited for, -1 none
 static const char *wait_file;
 static volatile int32_t wait_file_hit;
 
+static void rec_note_open(const char *path);
+
 void input_file_opened(const char *path) {
+    rec_note_open(path);
     const char *want = __atomic_load_n(&wait_file, __ATOMIC_ACQUIRE);
     if (want && path && strstr(path, want)) plat_xchg32(&wait_file_hit, 1);
 }
@@ -243,6 +247,8 @@ void input_script_report(void) {
 // segment, so a played session replays as a script. A stick segment ends when an axis moves by more than REC_STICK_STEP.
 // An event that begins on the world clock is written timed ("@<ms>", hold in ms), one before it in ticks
 // (frame_step_ticks). When the world clock starts, held buttons and sticks are cut there and go on as timed events.
+// It also writes "wait file" lines at the screen changes (rec_note_open) and, beside dkb.exe, a scenarios/<stamp>/ folder
+// with the script and the starting save (runtime/scenario_save.c).
 enum { REC_STICK_STEP = 2048 };
 static FILE *rec;
 static int rec_state;                // 0 not opened, 1 recording, -1 off
@@ -251,7 +257,52 @@ static int64_t rec_down_w[16];       // the world clock then, -1 before it start
 static uint64_t rec_stick_from[2];   // tick + 1 at which the current non-zero stick segment began
 static int64_t rec_stick_w[2];
 static int32_t rec_stick[2][2];
-static int64_t rec_last_w = -1;      // the world clock at the previous apply
+static char rec_path[1024];          // the recording file, copied into the scenario folder at exit
+static int64_t rec_last_w = -1;     // the world clock at the previous apply
+
+// "wait file" lines: a RomFS open that marks a screen (script_screen_stream) is queued by the file-open thread with the
+// clocks of that moment and written by rec_apply once no button or stick is held, so a wait never lands inside the
+// line of a press that began before it. At most one wait per file per second; a full queue drops the open.
+typedef struct { char name[64]; int64_t w; uint64_t tick; } RecWait;
+static PlatMutex rec_wait_lock = PLAT_MUTEX_INIT;
+static RecWait rec_queue[16], rec_last[32];   // waiting to be written; the last one written per file name
+static int rec_queued, rec_last_next;
+
+// A moment on one scale for comparing two opens: the world clock in us, or the ticks before it started.
+static int64_t rec_us(int64_t w, uint64_t tick) { return w >= 0 ? w : (int64_t)(tick * 1000000 / 60); }
+
+static void rec_note_open(const char *path) {
+    char name[64];
+    if (__atomic_load_n(&rec_state, __ATOMIC_RELAXED) != 1 || !path || !script_screen_stream(path, name, sizeof name)) return;
+    int64_t w = frame_step_world_us();
+    uint64_t tick = frame_step_ticks();
+    int64_t us = rec_us(w, tick);
+    plat_mutex_lock(&rec_wait_lock);
+    RecWait *last = NULL;
+    for (int i = 0; i < 32 && !last; i++)
+        if (!strcmp(rec_last[i].name, name)) last = &rec_last[i];
+    if (!last || us - rec_us(last->w, last->tick) >= 1000000) {
+        if (!last) last = &rec_last[rec_last_next++ % 32];
+        *last = (RecWait){.w = w, .tick = tick};
+        snprintf(last->name, sizeof last->name, "%s", name);
+        if (rec_queued < 16) rec_queue[rec_queued++] = *last;
+    }
+    plat_mutex_unlock(&rec_wait_lock);
+}
+
+// Writes the queued waits ("@<ms> wait file <name>" on the world clock, "<tick> wait file <name>" before it). 1 if any.
+static int rec_write_waits(void) {
+    plat_mutex_lock(&rec_wait_lock);
+    int n = rec_queued;
+    for (int i = 0; i < n; i++) {
+        const RecWait *q = &rec_queue[i];
+        if (q->w >= 0) fprintf(rec, "@%.1f wait file %s\n", q->w / 1000.0, q->name);
+        else fprintf(rec, "%llu wait file %s\n", (unsigned long long)q->tick, q->name);
+    }
+    rec_queued = 0;
+    plat_mutex_unlock(&rec_wait_lock);
+    return n > 0;
+}
 
 // "<tick> <what> <hold>" or "@<ms> <what> <hold ms>": from tick from and world clock from_w to now.
 static void rec_line(uint64_t from, int64_t from_w, uint64_t fr, int64_t w, const char *what) {
@@ -277,7 +328,9 @@ static void rec_flush_all(void) {
         if (rec_down[i]) { rec_line(rec_down[i] - 1, rec_down_w[i], fr, w, script_buttons[i].name); rec_down[i] = 0; }
     rec_close_stick(0, fr, w);
     rec_close_stick(1, fr, w);
-    fflush(rec);
+    rec_state = -1;
+    fclose(rec);
+    scenario_end(rec_path, (unsigned)(fr / 60));
 }
 
 static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
@@ -287,6 +340,8 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
         rec_state = rec ? 1 : -1;
         if (path && *path && !rec) rt_log("input: cannot open DKB_INPUT_RECORD %s", path);
         if (rec) { fprintf(rec, "# Recorded input (DKB_INPUT_RECORD); frame = 60 Hz ticks of game time, @ms = world clock.\n"); atexit(rec_flush_all);
+                   snprintf(rec_path, sizeof rec_path, "%s", path);
+                   scenario_begin();
                    rt_log("input: recording to %s", path); }
     }
     if (rec_state != 1) return;
@@ -326,6 +381,9 @@ static void rec_apply(uint64_t b, const int32_t sl[2], const int32_t sr[2]) {
         rec_stick[s][0] = st[s][0]; rec_stick[s][1] = st[s][1];
         if (st[s][0] || st[s][1]) rec_stick_from[s] = fr + 1, rec_stick_w[s] = w;
     }
+    int held = rec_stick_from[0] || rec_stick_from[1];
+    for (int i = 0; i < 16; i++) held |= rec_down[i] != 0;
+    if (!held && rec_write_waits()) wrote = 1;
     if (wrote) fflush(rec);
 }
 
@@ -1385,6 +1443,7 @@ void input_hd_set_enabled(int on) {
 }
 
 void input_shutdown(void) {
+    rec_flush_all();   // plat_exit runs no atexit handler: close the recording and write its scenario folder here
 #ifdef _WIN32
     if (!hd_is_loaded()) return;
     plat_mutex_lock(&lock);   // not the crash path: it may stop pads the input thread is using

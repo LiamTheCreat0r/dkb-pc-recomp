@@ -4,6 +4,7 @@ Run: python tests/scenario_test.py
 """
 import importlib.util
 import io
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -221,6 +222,35 @@ class Files(unittest.TestCase):
                                sc.save_warp.SaveError('no stage "NoSuchStage" in the RomFS'))
             self.assertEqual((r['ok'], r['ending'], r['perf']), (False, 'warp failed', 'no data'))
             self.assertTrue((out / 'result.json').is_file())
+
+
+class Folder(unittest.TestCase):
+    """A scenario given as a folder, as the game saves one beside dkb.exe (runtime/scenario_save.c)."""
+
+    def test_folder_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / '20260101-120000'
+            (folder / 'save' / 'uid').mkdir(parents=True)
+            (folder / 'account.uid').write_bytes(b'x' * 16)
+            (folder / 'input.txt').write_text('@100 A\n', encoding='utf-8')
+            (folder / 'scenario.toml').write_text('description = "recorded"\nsave = "20260101-120000"\n'
+                                                  'input = "input.txt"\nseconds = 35\n[checks]\nmin_fps = 50\n',
+                                                  encoding='utf-8')
+            s = sc.load(str(folder))
+            self.assertEqual((s['name'], s['checks']['min_fps']), ('20260101-120000', 50))
+            self.assertEqual(sc.save_dir(s), folder.resolve())
+            self.assertTrue(sc.has_save(s))
+            env = sc.run_env(s, {}, Path(d) / 'out', {})
+            self.assertEqual(Path(env['DKB_INPUT_SCRIPT']), folder.resolve() / 'input.txt')
+            # only the save is copied into a run's profile
+            prof = Path(d) / 'profile'
+            shutil.copytree(sc.save_dir(s), prof, ignore=sc.save_only(s))
+            self.assertEqual(sorted(p.name for p in prof.iterdir()), ['account.uid', 'save'])
+
+    def test_name_mode_unchanged(self):
+        s = sc.load('tutorial-cave')
+        self.assertIsNone(s['dir'])
+        self.assertEqual(sc.save_dir(s), sc.SAVES / 'tutorial-cave')
 
 
 if __name__ == '__main__':

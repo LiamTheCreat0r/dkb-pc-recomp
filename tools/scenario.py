@@ -3,6 +3,7 @@
     python tools/scenario.py --list                         the scenarios and whether their private save is present
     python tools/scenario.py tutorial-cave                  one run with the default build (build/dkb100)
     python tools/scenario.py tutorial-cave --repeat 3       three runs
+    python tools/scenario.py path/to/scenarios/<stamp>      a recording saved by the game (see below), by folder
     python tools/scenario.py tutorial-cave --ab native_gs   variants of the scenario, alternating: off, on, off, on, ...
     python tools/scenario.py tutorial-cave --build build/dkb100-pr67 --env DKB_VK_VALIDATION=1
     python tools/scenario.py tutorial-cave --warp HillLevelStage    start in another stage (tools/save_warp.py)
@@ -15,6 +16,11 @@ A scenario is tests/scenarios/<name>.toml: which private save to start from, the
 screen into it, how long to run, and what must hold afterwards. The save itself is never in the repository: it is the
 folder build/saves/<save>/ (account.uid and save/ of a game profile from your own console or an earlier run). The input
 scripts are timings only (tools/input/), not game data.
+
+A recording made with DKB_INPUT_RECORD (input_record in dkb.ini, F1 > Advanced) also leaves a folder scenarios/<stamp>/
+beside dkb.exe: input.txt (with `wait file` lines at the screen changes), the save the game started from (account.uid
+and save/, the player's own), scenario.toml and README.txt. Giving that folder instead of a name runs it as it is: the
+save comes from the folder itself and the input path in scenario.toml is relative to the folder.
 
 Each run gets its own folder build/scenarios/<stamp>-<name>/<variant>-<n>/ with the game's whole output (game.log), the
 last frame (last.png), the perf analysis (perf.json, tools/perf_check.py) and result.json. The profile is a fresh copy of
@@ -79,7 +85,9 @@ MIN_FREE_COMMIT_GIB = 4.0    # less free commit memory than this makes it busy
 # ---------------------------------------------------------------- scenario files
 
 def load(name):
-    path = SCENARIOS / f'{name}.toml'
+    """A scenario by name (tests/scenarios/<name>.toml) or by folder (scenario.toml, input and save inside it)."""
+    folder = Path(name).resolve() if (Path(name) / 'scenario.toml').is_file() else None
+    path = folder / 'scenario.toml' if folder else SCENARIOS / f'{name}.toml'
     if not path.is_file():
         known = ', '.join(sorted(p.stem for p in SCENARIOS.glob('*.toml'))) or 'none'
         raise SystemExit(f'scenario: no {_rel(path)} (known: {known})')
@@ -87,7 +95,8 @@ def load(name):
     for key in ('description', 'save', 'input', 'seconds'):
         if key not in s:
             raise SystemExit(f'scenario: {path.name} lacks "{key}"')
-    s['name'] = name
+    s['name'] = folder.name if folder else name
+    s['dir'] = folder   # None for a named scenario: its input is relative to the repository, its save is build/saves/
     s.setdefault('env', {})
     s.setdefault('checks', {})
     s.setdefault('variants', {})
@@ -95,7 +104,12 @@ def load(name):
 
 
 def save_dir(s):
-    return SAVES / s['save']
+    return s['dir'] or SAVES / s['save']
+
+
+def save_only(s):
+    """copytree's ignore for a save: in a recording's folder, everything but account.uid and save/."""
+    return lambda d, names: [n for n in names if n not in ('save', 'account.uid')] if s['dir'] and Path(d) == s['dir'] else []
 
 
 def has_save(s):
@@ -325,7 +339,7 @@ def run_env(s, env_extra, out, base):
     # --shot alone builds pipelines on the drawing thread (runtime/boot.c boot_main), which a player never does: keep the
     # background builds and the boot prebuild so the timings are the player's. DKB_SHOT_ASYNC=0 turns that off.
     env.setdefault('DKB_SHOT_ASYNC', '1')
-    env['DKB_INPUT_SCRIPT'] = str(ROOT / s['input'])
+    env['DKB_INPUT_SCRIPT'] = str((s.get('dir') or ROOT) / s['input'])
     env.update({k: str(v) for k, v in s['env'].items()})
     env.update({k: str(v) for k, v in env_extra.items()})
     for k in set(s['env']) | set(env_extra):
@@ -417,7 +431,8 @@ def warp_failed(s, out, prof, warp, env_extra, exe, args, e):
 def run_once(s, exe, out, env_extra, args, warp=None):
     out.mkdir(parents=True)
     prof = out / 'profile'
-    shutil.copytree(save_dir(s), prof)
+    # A recording's folder also holds its script and scenario.toml: only the save goes into the profile.
+    shutil.copytree(save_dir(s), prof, ignore=save_only(s))
     warp = warp or args.warp or s.get('warp')
     if warp:   # this run's profile copy starts in another stage (tools/save_warp.py); the private save is unchanged
         try:

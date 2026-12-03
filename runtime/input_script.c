@@ -67,6 +67,17 @@ int script_parse_line(char *line, ScriptEv *e, char *err, size_t err_n) {
     return 1;
 }
 
+int script_screen_stream(const char *path, char *name, size_t cap) {
+    const char *dir = strstr(path, "Sound/Resource/Stream/");
+    if (!dir) return 0;
+    const char *base = dir + strlen("Sound/Resource/Stream/");
+    size_t n = strlen(base);
+    if (n < 6 || strcmp(base + n - 5, ".bwav") || n >= cap || n >= 63 || strpbrk(base, " \t/\\#")) return 0;
+    if (!strncmp(base, "Ui_", 3) || !strncmp(base, "Pv_", 3)) return 0;   // interface sounds and player voices
+    memcpy(name, base, n + 1);
+    return 1;
+}
+
 void script_link(ScriptEv *ev, int n) {
     int last = -1;
     for (int i = 0; i < n; i++) {

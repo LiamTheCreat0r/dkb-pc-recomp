@@ -66,8 +66,10 @@ The line `vk: using gpu N: <name>` says which one ran.
 3. What you saw: how far it got (menu, loading, field), roughly how smooth it ran, and screenshots of anything wrong
    (black or missing areas, flickering, wrong colours, missing grass). Win+Shift+S is fine.
 4. If it crashed or hung: what you were doing. The log of that run ends with the crash report, so send it whole.
-5. For a bug you can trigger again: a recording of your input (`set DKB_INPUT_RECORD=input.txt`, see
-   [controls.md](controls.md), "Scripted input") and the save you started from.
+5. For a bug you can trigger again: turn on Input recording in the settings menu (F1, Advanced), or run with
+   `set DKB_INPUT_RECORD=input.txt`, play to the bug and quit the game. The game then leaves a folder
+   `scenarios/<date>-<time>/` next to `dkb.exe` with your input, the save you started from and how to replay it: zip it
+   and attach it (it holds your save, no game files; see [controls.md](controls.md), "Scripted input").
 
 ## Steam Deck
 

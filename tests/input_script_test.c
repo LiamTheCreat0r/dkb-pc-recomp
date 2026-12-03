@@ -159,6 +159,33 @@ int main(void) {
     snprintf(longw, sizeof longw, "wait file %0*d\n", 63, 1);
     assert(parse(longw, &sc[0]) == -1);
 
+    // Which opens the recorder turns into wait lines (input.c rec_note_open).
+    char nm[64];
+    assert(script_screen_stream("content://Sound/Resource/Stream/Zn_Title.bwav", nm, sizeof nm) && !strcmp(nm, "Zn_Title.bwav"));
+    assert(!script_screen_stream("content://Sound/Resource/Stream/Ui_MapOpenS01.bwav", nm, sizeof nm));
+    assert(!script_screen_stream("content://Sound/Resource/Stream/Pv_WaitC_02.bwav", nm, sizeof nm));
+    assert(!script_screen_stream("content://Sound/Resource/Other/Zn_Title.bwav", nm, sizeof nm));
+    assert(!script_screen_stream("content://Sound/Resource/Stream/Zn_Title.txt", nm, sizeof nm));
+    assert(!script_screen_stream("content://Sound/Resource/Stream/.bwav", nm, sizeof nm));
+
+    // A recording with auto waits: one before the world clock (ticks), one on it (timed). Both parse, link and hold the
+    // lines after them; the wait the recorder wrote at 1234.5 ms holds until the file opens, 2 s later here.
+    ScriptEv rc[5];
+    assert(parse("30 A 4\n", &rc[0]) == 1);
+    assert(parse("90 wait file Zn_Title.bwav\n", &rc[1]) == 1 && !rc[1].timed && rc[1].wait == SCRIPT_WAIT_FILE);
+    assert(parse("@500.0 B 66.7\n", &rc[2]) == 1);
+    assert(parse("@1234.5 wait file Zn_Level.bwav\n", &rc[3]) == 1 && rc[3].timed && rc[3].at == 1234500);
+    assert(parse("@1500.0 X 66.7\n", &rc[4]) == 1);
+    script_link(rc, 5);
+    assert(rc[2].seg == 1 && rc[4].seg == 3);
+    assert(script_wait(rc, 1, 100, -1, 1) == 1);                      // the title stream opened at tick 100
+    t = 100, w = 0;
+    assert(script_clock(rc, 2, &t, &w) == 1 && w == 0);
+    assert(script_clock(rc, 4, &t, &w) == 0);                         // held by the second wait
+    assert(script_wait(rc, 3, 400, 3234500, 1) == 1);                 // the level stream opened 2 s late
+    t = 400, w = 3500000;                                             // X at 1500 ms on the script's clock, which lags by 2 s
+    assert(script_clock(rc, 4, &t, &w) == 1 && w == 1500000 && script_due(&rc[4], t, w, 1) == 2);
+
     // Every button name maps to its own bit.
     for (int i = 0; i < 16; i++) {
         char line[32];

@@ -33,6 +33,11 @@ extern const ScriptButton script_buttons[16];   // the 16 Switch buttons by scri
 // line, err says why.
 int script_parse_line(char *line, ScriptEv *e, char *err, size_t err_n);
 
+// Whether a RomFS path opened by the game marks a screen for the recorder's "wait file" lines (DKB_INPUT_RECORD): a music
+// or ambience stream, Sound/Resource/Stream/<name>.bwav, other than the interface sounds (Ui_) and player voices (Pv_),
+// which play on any screen. 1 with the file name in name (cap bytes), else 0.
+int script_screen_stream(const char *path, char *name, size_t cap);
+
 // Sets seg of every line: the last wait line before it.
 void script_link(ScriptEv *ev, int n);
 
