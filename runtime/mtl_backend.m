@@ -42,15 +42,21 @@ static Item rq[RQ_CAP];
 static int rq_head, rq_n, r_started;
 static uint64_t r_queued, r_done, r_presents_queued, r_presents_done, r_submit_done;
 
+// DKB_REPLAY_ASYNC, read and logged once: the first caller decides under plat_once, so threads that ask together all
+// see the same answer and the log line is written once.
+static int replay_on;
+static void replay_async_read(void *arg) {
+    (void)arg;
+    const char *e = cfg_get("DKB_REPLAY_ASYNC");
+    replay_on = !e || !*e || strcmp(e, "0") != 0;
+    rt_log("mtl: replay %s (DKB_REPLAY_ASYNC=%d)",
+           replay_on ? "on its own thread, at most one frame behind the game" : "on the submitting thread", replay_on);
+}
+
 static int mtl_replay_async(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = cfg_get("DKB_REPLAY_ASYNC");
-        on = !e || !*e || strcmp(e, "0") != 0;
-        rt_log("mtl: replay %s (DKB_REPLAY_ASYNC=%d)",
-               on ? "on its own thread, at most one frame behind the game" : "on the submitting thread", on);
-    }
-    return on;
+    static PlatOnce once = PLAT_ONCE_INIT;
+    plat_once(&once, replay_async_read, NULL);
+    return replay_on;
 }
 
 static uint64_t mtl_replayed_submits(void) {

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Window, renderer and driver entry points outside the fixture. Each stub evaluates its arguments and returns a
 # zero of the declared return type. Calls whose arguments or outcomes matter have typed implementations in the test.
 STUBS = """
-cfg_get cfg_version gfx_window_dpi gfx_window_exiting gfx_window_settings_live gfx_window_start
+cfg_get cfg_version gfx_window_dpi gfx_window_exiting gfx_window_start
 hdr_native_on hdr_trace_on menu_overlay_draw menu_overlay_frame menu_vk_release perf_gpu_timing
 perf_present_gpu plat_rmutex_lock plat_rmutex_unlock rc_vkCmdBeginRendering rc_vkCmdBlitImage rc_vkCmdClearColorImage
 rc_vkCmdCopyImageToBuffer rc_vkCmdEndRendering rc_vkCmdPipelineBarrier2 rc_vkCmdResetQueryPool rc_vkCmdWriteTimestamp

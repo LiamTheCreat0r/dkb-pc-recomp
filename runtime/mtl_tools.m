@@ -25,16 +25,10 @@
 #include "host.h"
 #include "mtl.h"
 #include "mtl_int.h"
+#include "pipe_keys.h"   // the record of pipeline-keys.bin, as vk_pipeline.c writes it
 #include "platform/platform.h"
 #include "vk.h"
 
-// The record of vk_pipeline.c (KEYS_VERSION 3): shaders by input id, then the VkPipeState up to its gs field.
-typedef struct { char magic[8]; uint32_t version, rec_size; } KeysHeader;
-typedef struct {
-    uint8_t vs[32], fs[32];
-    uint32_t has_fs, pad;
-    _Alignas(VkPipeState) uint8_t state[offsetof(VkPipeState, gs)];
-} KeyRec;
 
 static int keys_path(char *out, size_t cap) {
     const char *c = cfg_get("DKB_PIPELINE_CACHE");
@@ -105,7 +99,7 @@ static int warm(void) {
     KeysHeader h;
     uint8_t *data = NULL;
     size_t n = 0;
-    if (fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "TOTKPKEY", 8) && h.version == 3 && h.rec_size == sizeof(KeyRec)) {
+    if (fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, KEYS_MAGIC, 8) && h.version == KEYS_VERSION && h.rec_size == sizeof(KeyRec)) {
         fseek(f, 0, SEEK_END);
         long end = ftell(f);
         n = end > (long)sizeof h ? (size_t)(end - (long)sizeof h) / sizeof(KeyRec) : 0;
@@ -206,7 +200,7 @@ static void keys_load(void) {
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (len >= (long)sizeof h && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "TOTKPKEY", 8) && h.version == 3 &&
+    if (len >= (long)sizeof h && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, KEYS_MAGIC, 8) && h.version == KEYS_VERSION &&
         h.rec_size == sizeof(KeyRec)) {
         size_t n = ((size_t)len - sizeof h) / sizeof(KeyRec);
         if (n && (K.file = malloc(n * sizeof(KeyRec))) && fread(K.file, sizeof(KeyRec), n, f) == n) K.file_n = n;
@@ -256,7 +250,7 @@ void mtl_keys_flush(void) {
         FILE *f = fopen(K.path, K.header_ok ? "ab" : "wb");
         int ok = f != NULL;
         if (ok && !K.header_ok) {
-            KeysHeader h = {{'T', 'O', 'T', 'K', 'P', 'K', 'E', 'Y'}, 3, sizeof(KeyRec)};
+            KeysHeader h = {KEYS_MAGIC, KEYS_VERSION, sizeof(KeyRec)};
             ok = fwrite(&h, sizeof h, 1, f) == 1;
         }
         if (ok) ok = fwrite(r, sizeof *r, n, f) == n;

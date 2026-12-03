@@ -21,7 +21,12 @@ static VkResult wait_result, acquire_result, submit_result;
 
 VkCtx *vk_ctx(void) { return &ctx; }
 GfxStats gfx_counters;
-const char *cfg_value(const char *key) { (void)key; return ""; }
+static const char *present_value = "";   // DKB_VK_PRESENT as the test sets it
+static unsigned settings_calls;
+const char *cfg_value(const char *key) { return !strcmp(key, "DKB_VK_PRESENT") ? present_value : ""; }
+// The present path hands its settings callback here on every present: first is 1 on the first call only, as
+// gfx_window.c gfx_window_settings_live does when no change has been applied yet.
+void gfx_window_settings_live(void (*backend)(int first)) { backend(settings_calls++ == 0); }
 void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
     (void)cw; (void)ch;
     out[0] = out[1] = 0; out[2] = dw; out[3] = dh;
@@ -164,6 +169,16 @@ int main(void) {
     assert(made() == 1 && presents == 4 && markers == 1 && presented_marker[2] == 27 && !presented_marker[3]);
     vk_present_flip();
     assert(made() == 1 && presents == 5 && markers == 1 && tags[1] == 17 && !g_th_pending[0]);
+    // The presents passed the settings callback through. An unchanged DKB_VK_PRESENT leaves the window alone; a
+    // changed one marks it dirty, so the next present rebuilds the swapchain in the new mode.
+    assert(settings_calls >= 1 && !dirty);
+    gfx_window_settings_live(present_setting_live);
+    assert(!dirty);
+    present_value = "mailbox";
+    gfx_window_settings_live(present_setting_live);
+    assert(gfx_window_take_dirty());
+    gfx_window_settings_live(present_setting_live);
+    assert(!dirty);
     puts("vk_present_recovery_test: ok");
     return 0;
 }

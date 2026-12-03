@@ -229,7 +229,8 @@ int gfx_replay_async(void) {
 // The newest submit number (nvn_submit_count) whose replay is done: recording copies it used may be freed.
 uint64_t gfx_replayed_submits(void) {
     if (!gfx_replay_async()) return nvn_submit_count();
-    if (gfx_backend() != &gfx_vulkan_backend) return gfx_backend()->replayed_submits();
+    const GfxBackend *b = gfx_backend();
+    if (b != &gfx_vulkan_backend) return b->replayed_submits ? b->replayed_submits() : nvn_submit_count();
     plat_mutex_lock_shared(&rl);
     uint64_t v = r_submit_done;
     plat_mutex_unlock_shared(&rl);
