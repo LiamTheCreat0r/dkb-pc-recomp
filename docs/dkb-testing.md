@@ -266,6 +266,22 @@ never committed. `tests/scenarios/README.md` says how to make one.
 (`python tools/save_warp.py --stages` lists them). Each run's log, last frame and verdict go to `build/scenarios/`; they
 are derived from the game, so keep them out of reports unless you have checked they show nothing of it.
 
+#### Scenario suites
+
+A suite is a batch of scenarios, `tests/scenarios/suites/<name>.toml`, with `[[entry]]` tables that each name a
+scenario (or a recording's folder) and may set `seconds`, `env`, `sweep` and `repeat`. `release.toml` is the check
+before a release tag: the cave at its own length, then the 20 layers at 25 s each (about 17 minutes on one GPU). It
+needs your saves, so it runs locally; CI cannot.
+
+    python tools/scenario.py --suite release --build build/dkb100 --baseline save      once, on a build you trust
+    python tools/scenario.py --suite release --build build/dkb100-pr70                 later: compares with that baseline
+
+`build/scenarios/<stamp>-suite-release/summary.md` (and `summary.json`) has one row per run: stage, outcome, mean fps,
+1% low, worst frame, frames over `hitch_ms`, the near-black and in-scene checks, and the run folder. Against a baseline
+it adds the deltas and flags a regression: a crash, device loss or hang the baseline did not have, a mean fps down
+over 5 %, a 1% low down over 10 %, more hitches. Exit code 1 on a regression, 77 when every entry skipped (no saves).
+Baselines are `build/scenarios/baselines/<suite>-<build folder>.json` and `latest-<suite>.json`.
+
 ## Add-on content (untested in game)
 
 Nothing in the game has been run with add-on content (DLC) yet: the reader (`runtime/aoc_romfs.c`) is checked on a

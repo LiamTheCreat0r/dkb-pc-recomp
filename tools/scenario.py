@@ -9,6 +9,7 @@
     python tools/scenario.py tutorial-cave --warp HillLevelStage    start in another stage (tools/save_warp.py)
     python tools/scenario.py tutorial-cave --sweep 'LevelStage$'    once per matching stage (the 20 layers)
     python tools/scenario.py tutorial-cave --sweep 'LevelStage$' --jobs 3   three games at once (timings unreliable)
+    python tools/scenario.py --suite release [--baseline save|compare|none]   a batch, see "Suites" below
     python tools/scenario.py tutorial-cave --repeat 2 --env DKB_DUMP=4300 --env DKB_DUMP_DIR={run}/dump
                                                          {run} in a value: that run's own folder
 
@@ -566,6 +567,172 @@ def _rel(p):
     return p.relative_to(ROOT) if p.is_relative_to(ROOT) else p
 
 
+# ---------------------------------------------------------------- suites
+
+SUITES = SCENARIOS / 'suites'
+BASELINES = RUNS / 'baselines'
+FPS_DROP, LOW_DROP = 0.05, 0.10   # a mean frame rate down more than 5 % or a 1% low down more than 10 % is a regression
+LAST = {}   # base folder and results of the latest main() run, for the suite runner
+
+
+def load_suite(name):
+    """The entries of tests/scenarios/suites/<name>.toml: [[entry]] with scenario (a name or a recording's folder) and
+    optionally seconds, env (a table), sweep (a stage regex) and repeat."""
+    path = Path(name) if name.endswith('.toml') else SUITES / f'{name}.toml'   # a file path works too
+    if not path.is_file():
+        known = ', '.join(sorted(p.stem for p in SUITES.glob('*.toml'))) or 'none'
+        raise SystemExit(f'scenario: no {_rel(path)} (known suites: {known})')
+    entries = tomllib.loads(path.read_text(encoding='utf-8')).get('entry', [])
+    if not entries:
+        raise SystemExit(f'scenario: {path.name} has no [[entry]]')
+    for e in entries:
+        if 'scenario' not in e:
+            raise SystemExit(f'scenario: an entry of {path.name} lacks "scenario"')
+        unknown = set(e) - {'scenario', 'seconds', 'env', 'sweep', 'repeat'}
+        if unknown:
+            raise SystemExit(f'scenario: {path.name}: unknown entry keys {sorted(unknown)}')
+    return entries
+
+
+def entry_argv(e):
+    """The command line of main() for one suite entry."""
+    argv = [str(e['scenario'])]
+    if 'seconds' in e:
+        argv += ['--seconds', str(e['seconds'])]
+    if 'sweep' in e:
+        argv += ['--sweep', e['sweep']]
+    if 'repeat' in e:
+        argv += ['--repeat', str(e['repeat'])]
+    for k, v in e.get('env', {}).items():
+        argv += ['--env', f'{k}={v}']
+    return argv
+
+
+def suite_row(folder, r):
+    """One summary row from a run's result (result.json) and its perf.json (the numbers tools/perf_check.py computed)."""
+    folder = Path(folder)
+    try:
+        perf = json.loads((folder / 'perf.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        perf = {}
+    exit_sum = next((x for x in reversed(perf.get('summaries') or []) if x.get('what') == 'exit'), {})
+    return dict(scenario=r['scenario'], stage=r.get('warp'), outcome=r['ending'], ok=r['ok'], fps=r.get('fps'),
+                low1=exit_sum.get('low'), worst_ms=r.get('worst_frame_ms'), hitches=perf.get('hitches'),
+                black_share=r.get('black_share'), in_scene=r.get('in_scene'), timings_reliable=r.get('timings_reliable', True),
+                run=str(_rel(folder)))
+
+
+def suite_keys(rows):
+    """scenario/stage-or-variant keys for matching a run with the baseline; a repeated one gets #2, #3."""
+    seen, keys = {}, []
+    for r in rows:
+        k = f'{r["scenario"]}/{r["stage"] or Path(r["run"]).name.rsplit("-", 1)[0]}'
+        seen[k] = seen.get(k, 0) + 1
+        keys.append(k if seen[k] == 1 else f'{k}#{seen[k]}')
+    return keys
+
+
+def regressions(row, base):
+    """What got worse in row against the same run of the baseline."""
+    bad = lambda r: r['outcome'] not in ('completed', 'skipped')
+    why = []
+    if bad(row) and not bad(base):
+        why.append(f'new {row["outcome"]}')
+    if row['outcome'] == 'completed' and base['outcome'] == 'completed' and row['timings_reliable'] and base['timings_reliable']:
+        if row['fps'] is not None and base['fps'] and row['fps'] < base['fps'] * (1 - FPS_DROP):
+            why.append(f'mean fps {row["fps"]:.1f} < {base["fps"]:.1f} - {FPS_DROP * 100:.0f}%')
+        if row['low1'] is not None and base['low1'] and row['low1'] < base['low1'] * (1 - LOW_DROP):
+            why.append(f'1% low {row["low1"]:.1f} < {base["low1"]:.1f} - {LOW_DROP * 100:.0f}%')
+        if row['hitches'] is not None and base['hitches'] is not None and row['hitches'] > base['hitches']:
+            why.append(f'hitches {row["hitches"]} > {base["hitches"]}')
+    return why
+
+
+def _n(v, fmt='{:.1f}'):
+    return '-' if v is None else fmt.format(v)
+
+
+def _delta(v, b, fmt='{:+.1f}'):
+    return '' if v is None or b is None else f' ({fmt.format(v - b)})'
+
+
+def suite_markdown(summary, baseline=None):
+    """summary.md: a table with the run's numbers and, against a baseline, the deltas and the regressions flagged."""
+    rows = summary['rows']
+    base = {}
+    if baseline:
+        base = dict(zip(suite_keys(baseline['rows']), baseline['rows']))
+    out = [f'# Suite {summary["suite"]}', '', f'Build {summary["build"]}, {summary["stamp"]}'
+           + (f'; compared with the baseline of {baseline["stamp"]} ({baseline["build"]})' if baseline else ''), '']
+    head = ['scenario', 'stage', 'outcome', 'mean fps', '1% low', 'worst ms', 'hitches', 'near-black', 'in scene', 'run']
+    if baseline:
+        head.append('regression')
+    out += ['| ' + ' | '.join(head) + ' |', '|' + ' --- |' * len(head)]
+    for r, k in zip(rows, suite_keys(rows)):
+        b = base.get(k)
+        d = lambda f, fmt='{:+.1f}': _delta(r[f], b[f], fmt) if b and b['outcome'] == 'completed' else ''
+        cells = [r['scenario'], r['stage'] or '', r['outcome'], _n(r['fps']) + d('fps'), _n(r['low1']) + d('low1'),
+                 _n(r['worst_ms'], '{:.0f}') + d('worst_ms', '{:+.0f}'), _n(r['hitches'], '{}') + d('hitches', '{:+d}'),
+                 _pct(r['black_share']), '-' if r['in_scene'] is None else ('yes' if r['in_scene'] else 'no'), f'`{r["run"]}`']
+        if baseline:
+            cells.append('; '.join(r['regressions']) if r.get('regressions') else ('no baseline' if b is None else ''))
+        out.append('| ' + ' | '.join(cells) + ' |')
+    flagged = [r for r in rows if r.get('regressions')]
+    out += ['', f'{len(rows)} runs, {sum(r["ok"] for r in rows)} passed' + (f', {len(flagged)} with regressions' if baseline else '')]
+    return '\n'.join(out) + '\n'
+
+
+def run_suite(a, argv_tail):
+    """Run every entry of the suite in order and write summary.json and summary.md; the exit code is 1 on a flagged
+    regression (without a baseline: on a failed run), 77 when every entry skipped, 2 on a setup error, else 0."""
+    entries = load_suite(a.suite)
+    a.suite = Path(a.suite).stem if a.suite.endswith('.toml') else a.suite
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    folder = RUNS / f'{stamp}-suite-{a.suite}'
+    folder.mkdir(parents=True, exist_ok=True)
+    rows, codes = [], []
+    for i, e in enumerate(entries, 1):
+        print(f'== suite {a.suite}, entry {i} of {len(entries)}: {e["scenario"]}', flush=True)
+        LAST.clear()
+        code = main(entry_argv(e) + argv_tail)
+        codes.append(code)
+        if code in (SKIP, 2) or 'base' not in LAST:
+            rows.append(dict(scenario=str(e['scenario']), stage=None, outcome='skipped' if code == SKIP else 'error', ok=False,
+                             fps=None, low1=None, worst_ms=None, hitches=None, black_share=None, in_scene=None,
+                             timings_reliable=True, run=''))
+        else:
+            rows += [suite_row(LAST['base'] / r['variant'], r) for r in LAST['results']]
+    summary = dict(suite=a.suite, build=str(a.build), stamp=stamp, rows=rows)
+    base_file = BASELINES / f'latest-{a.suite}.json'
+    mode = a.baseline or ('compare' if base_file.is_file() else 'none')
+    baseline = None
+    if mode == 'compare':
+        if base_file.is_file():
+            baseline = json.loads(base_file.read_text(encoding='utf-8'))
+            base = dict(zip(suite_keys(baseline['rows']), baseline['rows']))
+            for r, k in zip(rows, suite_keys(rows)):
+                r['regressions'] = regressions(r, base[k]) if k in base else (
+                    [f'new {r["outcome"]}'] if r['outcome'] not in ('completed', 'skipped', 'error') else [])
+        else:
+            print(f'scenario: no baseline {_rel(base_file)} yet; save one with --baseline save')
+    (folder / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+    (folder / 'summary.md').write_text(suite_markdown(summary, baseline), encoding='utf-8')
+    if mode == 'save':
+        BASELINES.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(summary, indent=2) + '\n'
+        (BASELINES / f'{a.suite}-{Path(a.build).name}.json').write_text(text, encoding='utf-8')
+        base_file.write_text(text, encoding='utf-8')
+    print(f'\nsuite {a.suite}: {_rel(folder / "summary.md")}')
+    flagged = [r for r in rows if r.get('regressions')]
+    for r in flagged:
+        print(f'  REGRESSION {r["scenario"]} {r["stage"] or ""}: {"; ".join(r["regressions"])}')
+    if all(c == SKIP for c in codes):
+        return SKIP
+    if flagged or (baseline is None and any(not r['ok'] and r['outcome'] not in ('skipped', 'error') for r in rows)):
+        return 1
+    return 2 if 2 in codes else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('scenario', nargs='?')
@@ -587,6 +754,10 @@ def main(argv=None):
                     '20 layers (combines with --ab and --repeat)')
     ap.add_argument('--warp', metavar='STAGE', help="start each run in this stage instead of the save's "
                     '(tools/save_warp.py; `python tools/save_warp.py --stages` lists them)')
+    ap.add_argument('--suite', metavar='NAME', help='run every entry of tests/scenarios/suites/<name>.toml in order and '
+                    'write summary.json and summary.md (--build, --jobs, --env, --force and --cpus apply to every entry)')
+    ap.add_argument('--baseline', choices=('save', 'compare', 'none'), help='with --suite: save this run as the baseline '
+                    '(build/scenarios/baselines/), compare it with the saved one (the default when one exists) or neither')
     ap.add_argument('--safe-gpu', action='store_true',
                     help='run under GPU-assisted validation in safe mode (tools/vk_gpuav_safe.txt): an access that '
                     'would fault the GPU is skipped and reported in game.log, so the driver is never reset. About '
@@ -601,6 +772,13 @@ def main(argv=None):
             for v, envs in s['variants'].items():
                 print(f'{"":22}   variants {v}: ' + ', '.join(f'{k}: {e}' for k, e in envs.items()))
         return 0
+    if a.suite:
+        if a.scenario or a.ab or a.warp or a.sweep or a.repeat != 1 or a.seconds:
+            ap.error('--suite takes its scenarios, seconds, sweeps and repeats from the suite file')
+        tail = ['--build', str(a.build), '--jobs', str(a.jobs)] + [x for e in a.env for x in ('--env', e)]
+        tail += [f for f, on in (('--force', a.force), ('--keep-profile', a.keep_profile), ('--safe-gpu', a.safe_gpu)) if on]
+        tail += ['--cpus', str(a.cpus)] if a.cpus else []
+        return run_suite(a, tail)
     if not a.scenario:
         ap.error('name a scenario (see --list)')
     s = load(a.scenario)
@@ -707,6 +885,7 @@ def main(argv=None):
     summary = dict(scenario=s['name'], build=str(a.build), runs=results,
                    ok=all(r['ok'] for r in results), timings_reliable=all(r['timings_reliable'] for r in results))
     (base / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+    LAST.update(base=base, results=results)
     if len(variants) > 1:
         print(f'\n  {"variant":{width - 2}} runs  pass  median fps  median near-black')
         for name, _, _ in variants:

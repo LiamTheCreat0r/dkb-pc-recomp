@@ -4,6 +4,7 @@ Run: python tests/scenario_test.py
 """
 import importlib.util
 import io
+import json
 import shutil
 import tempfile
 import unittest
@@ -251,6 +252,104 @@ class Folder(unittest.TestCase):
         s = sc.load('tutorial-cave')
         self.assertIsNone(s['dir'])
         self.assertEqual(sc.save_dir(s), sc.SAVES / 'tutorial-cave')
+
+
+def fake_run(root, name, ending='completed', fps=60.0, low=55.0, hitches=0, worst=30.0, warp=None, ok=True):
+    """A run folder as run_once leaves it: result.json and perf.json with the fields the suite summary reads."""
+    d = Path(root) / name
+    d.mkdir(parents=True)
+    r = dict(scenario='cave', variant=name, warp=warp, ending=ending, ok=ok, fps=fps, worst_frame_ms=worst,
+             black_share=0.02, in_scene=True, timings_reliable=True)
+    (d / 'result.json').write_text(json.dumps(r), encoding='utf-8')
+    (d / 'perf.json').write_text(json.dumps(dict(hitches=hitches, summaries=[dict(what='60 s', low=1.0),
+                                                                              dict(what='exit', low=low)])), encoding='utf-8')
+    return sc.suite_row(d, r)
+
+
+class Suites(unittest.TestCase):
+    def test_release_suite_parses_and_names_known_scenarios(self):
+        entries = sc.load_suite('release')
+        self.assertGreaterEqual(len(entries), 2)
+        for e in entries:
+            sc.load(e['scenario'])
+        self.assertEqual(sc.entry_argv(dict(scenario='a', seconds=25, sweep='X$', repeat=2, env=dict(K=1))),
+                         ['a', '--seconds', '25', '--sweep', 'X$', '--repeat', '2', '--env', 'K=1'])
+
+    def test_bad_suite_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            saved, sc.SUITES = sc.SUITES, Path(d)
+            try:
+                (Path(d) / 'a.toml').write_text('[[entry]]\nseconds = 5\n', encoding='utf-8')
+                (Path(d) / 'b.toml').write_text('[[entry]]\nscenario = "x"\nbogus = 1\n', encoding='utf-8')
+                for name in ('a', 'b', 'missing'):
+                    with self.assertRaises(SystemExit):
+                        sc.load_suite(name)
+            finally:
+                sc.SUITES = saved
+
+    def test_row_from_run_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            row = fake_run(d, 'HillLevelStage-1', fps=58.2, low=44.0, hitches=3, worst=120.0, warp='HillLevelStage')
+            self.assertEqual((row['stage'], row['outcome'], row['fps'], row['low1'], row['hitches'], row['worst_ms']),
+                             ('HillLevelStage', 'completed', 58.2, 44.0, 3, 120.0))
+            self.assertEqual(sc.suite_keys([row, row]), ['cave/HillLevelStage', 'cave/HillLevelStage#2'])
+
+    def test_regression_rules(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = fake_run(d, 'base-1', fps=60.0, low=50.0, hitches=1)
+            same = fake_run(d, 'same-1', fps=57.5, low=46.0, hitches=1)   # -4.2 %, -8 %: inside the limits
+            self.assertEqual(sc.regressions(same, base), [])
+            self.assertEqual(len(sc.regressions(fake_run(d, 'fps-1', fps=56.0, low=50.0, hitches=1), base)), 1)
+            self.assertEqual(len(sc.regressions(fake_run(d, 'low-1', fps=60.0, low=44.0, hitches=1), base)), 1)
+            self.assertEqual(len(sc.regressions(fake_run(d, 'hit-1', fps=60.0, low=50.0, hitches=2), base)), 1)
+            crash = fake_run(d, 'crash-1', ending='crashed', ok=False, fps=None, low=None, hitches=None)
+            self.assertEqual(sc.regressions(crash, base), ['new crashed'])
+            self.assertEqual(sc.regressions(crash, crash), [])   # already in the baseline
+            slow_busy = dict(fps=40.0, low1=20.0, hitches=9, outcome='completed', timings_reliable=False)
+            self.assertEqual(sc.regressions(slow_busy, base), [])   # unreliable timings are not compared
+
+    def test_summary_markdown_and_run_suite(self):
+        with tempfile.TemporaryDirectory() as d:
+            row = fake_run(d, 'run-1')
+            md = sc.suite_markdown(dict(suite='t', build='b', stamp='s', rows=[row]))
+            self.assertIn('| cave |  | completed | 60.0 | 55.0 | 30 | 0 | 2.0% | yes |', md)
+            worse = dict(row, fps=50.0, regressions=['mean fps 50.0 < 60.0 - 5%'])
+            md = sc.suite_markdown(dict(suite='t', build='b', stamp='s2', rows=[worse]), dict(build='b', stamp='s', rows=[row]))
+            self.assertIn('50.0 (-10.0)', md)
+            self.assertIn('mean fps 50.0 < 60.0', md)
+            self.assertIn('1 with regressions', md)
+
+    def test_suite_exit_codes(self):
+        """run_suite with main() stubbed: save, compare with a regression, and all entries skipped."""
+        with tempfile.TemporaryDirectory() as d:
+            saved = (sc.RUNS, sc.BASELINES, sc.SUITES, sc.main)
+            sc.RUNS, sc.BASELINES, sc.SUITES = Path(d) / 'runs', Path(d) / 'runs' / 'baselines', Path(d) / 'suites'
+            sc.SUITES.mkdir()
+            (sc.SUITES / 't.toml').write_text('[[entry]]\nscenario = "cave"\n', encoding='utf-8')
+            state = dict(fps=60.0, code=0)
+
+            def fake_main(argv):
+                if state['code'] == sc.SKIP:
+                    return sc.SKIP
+                state['n'] = state.get('n', 0) + 1
+                base = Path(d) / 'fake' / str(state['n'])
+                base.mkdir(parents=True)
+                fake_run(base, 'run-1', fps=state['fps'])
+                sc.LAST.update(base=base, results=[json.loads((base / 'run-1' / 'result.json').read_text())])
+                return state['code']
+            sc.main = fake_main
+            try:
+                args = lambda mode: type('A', (), dict(suite='t', build=Path('build/x'), baseline=mode))
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(sc.run_suite(args('save'), []), 0)
+                    self.assertTrue((sc.BASELINES / 't-x.json').is_file() and (sc.BASELINES / 'latest-t.json').is_file())
+                    self.assertEqual(sc.run_suite(args(None), []), 0)   # compare by default, same numbers
+                    state['fps'] = 40.0
+                    self.assertEqual(sc.run_suite(args('compare'), []), 1)
+                    state['code'] = sc.SKIP
+                    self.assertEqual(sc.run_suite(args('none'), []), sc.SKIP)
+            finally:
+                sc.RUNS, sc.BASELINES, sc.SUITES, sc.main = saved
 
 
 if __name__ == '__main__':
