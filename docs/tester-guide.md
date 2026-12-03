@@ -77,16 +77,25 @@ fullscreen, the screen's own 1280x800 (16:10: the camera and interface take that
 vsync and a 40 fps limit. These are starting points, not measurements. What helps most:
 
 1. The performance overlay (F10, or both stick clicks L3 + R3) in full mode: the frame rate, mean and longest frame
-   time over a minute in Lookout Landing, in the Depths and in the Sky, with the settings named.
-2. The same with `fps_limit` 30, 45 and 60 and `render_scale` 50, 67 and game (TotK only; Bananza's HUD shows the game's own upscaler sizes), so the defaults can be picked from
+   time over a minute in the tutorial cave, on the Hilltop Layer and while smashing a lot of terrain, with the
+   settings named.
+2. The same with `fps_limit` 30, 40 and 60, and with `preset = lowspec`, so the defaults can be picked from
    measurements. Steam's own performance overlay (the ... button) adds power draw and temperatures.
-3. LCD or OLED, SteamOS version (`uname -r` in Desktop Mode's terminal), and the game update.
+3. LCD or OLED, SteamOS version (`uname -r` in Desktop Mode's terminal), and the game update (1.0.0 or 3.2.0).
 4. Anything that looks stretched, squeezed or cut off, with a screenshot. At 16:10 the menus keep their 16:9
    proportions in the middle of the taller screen, the HUD sits at the top and bottom edges, and full-screen
    backgrounds reach them; pre-rendered cutscenes play stretched.
 
 `device_profile = desktop` in `dkb.ini` turns the profile off; `deck` turns it on elsewhere, to try the Deck's
 settings on a PC.
+
+## Other handhelds
+
+The ROG Ally and Ally X, Legion Go and Go S, MSI Claw and similar Windows handhelds have no device profile yet: 0.6.0
+adds them, and their defaults should come from your numbers. Until then, start from `preset = lowspec` and
+`fps_limit = 40` in `dkb.ini`, and send the same measurements as for the Deck, with the model, the power mode (watts)
+and the Windows version. The settings menu (F1, or the controller shortcut in [controls.md](controls.md)) works with
+the built-in controls.
 
 ## Switches for the developer's questions
 

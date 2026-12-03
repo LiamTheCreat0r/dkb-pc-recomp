@@ -115,36 +115,50 @@ Issues: [#2] [#3] [#4] [#5] [#7] [#8] [#9]; the whole list is the
 
 ## F6 — Stability (in progress)
 
-- [ ] Device lost on NVIDIA in later layers: the Glacier rock ride (#196) and Layer 500 (#197).
-- [ ] Guest crashes in later areas (#148 #157 #136 #218 #229), each with its log.
-- [ ] Device lost on AMD (#3 #84 #124 #142 #155 #176 #193) and GPU hangs under RADV (#99 #122 #198 #204).
+- [ ] Guest crashes with a report: #642 (a call into the heap from main+0x85e0ac), #573 and #562 (exit code 71), #574
+  (a short cutscene), #497 (throwing objects), #411 (EmeraldRush), #126 (the Lagoon to Hilltop tunnel).
+- [ ] GPU memory write failure (#499) and stalls of about 5 s with the main thread held in a host function (#575).
+- [ ] Device loss and hangs on AMD, Intel and some NVIDIA cards (#3), each with its log.
 - [x] Validation errors from a depth-compare sampler on an R32_SFLOAT view used by a draw: draws now sample a depth twin, as compute passes did (2201ec6). The first level runs with 0 validation errors.
 
 ## F7 — Performance (in progress)
 
-- [ ] The stall of about 0.9 s at an area load (almost all of it replay).
-- [ ] Replay cost per draw.
+- [ ] Heavy scenes: drops while smashing (#582), the Hilltop Layer bound by the replay (#570, #141), NDC (#518).
+- [ ] Slow motion and a frame rate stuck at 30 when a frame runs over (#404, #315).
+- [ ] Weak PCs: a GTX 1050 Ti with an i5 4590 (#640, #606, #572) and Intel GPUs (#498).
 - [x] `DKB_REPLAY_THREADS` default chosen by core count (4 from 8 logical processors).
 - [x] `DKB_HEAP_LAZY` on by default on Windows.
-- [ ] Frame rates above 60 (#113 #118 #137 #201).
 
 ## F8 — Image (in progress)
 
-- [ ] #62 (PR #220), #221.
-- [ ] #139.
-- [ ] #210, #214.
-- [ ] #5, #45, #76, #112.
-- [ ] #149 (PR #223).
-- [ ] #152 (PR #225).
+- [ ] Stray particles, sparks and orange droplets (#571, #524, #485).
+- [ ] Surfaces: missing soil in the Groove Layer (#533), the Forbidden Layer map (#558), a broken rock model (#448),
+  colour distortion (#450).
+- [ ] Temporal upscalers: an FSR 3.1 artifact (#580) and per-object motion vectors by default (#584, `objmv = 2`).
 
 ## F9 — Platforms (in progress)
 
-- [ ] Linux setup (#134 #200).
-- [ ] Audio (#133), #166.
-- [ ] RecompLauncher for Linux and macOS.
-- [ ] DLC (#183 #111).
+- [ ] Handhelds: device profiles beside the Steam Deck's (`runtime/cfg.c`) for the ROG Ally and Ally X, Legion Go and
+  Go S and MSI Claw, found from the firmware's product name on Windows and Linux, with defaults from testers' numbers.
+- [ ] Audio: a high-frequency buzz in some scenes (#576).
+- [ ] Apple silicon: a native Metal back end (#151, pull request #628).
+- [ ] Reading `.nup` files at run time without `romfs.bin` (#545).
 
-**0.4.0:** reach the end of the game on NVIDIA with no known crash, and heavy scenes without a 1 s stall.
+## F10 — Mods and debugging (0.6.0)
+
+- [ ] A mod manager in F1: one folder per mod in `mods/`, enabled, disabled and ordered in the menu, conflicts shown;
+  loose files directly in `mods/` keep working.
+- [ ] Mods in the layout Switch emulators and Atmosphère use (`romfs/`, `exefs/`, zip).
+- [ ] Code patches (`.pchtxt`, IPS) applied to the ExeFS before the lifter runs, with a rebuild when they change.
+- [ ] A bug report zip from F1: logs, crash report, stall dump, `dkb.ini`, system details, the last input recording;
+  no game content and no user paths.
+- [ ] Recording a whole repro: the input with its `wait file` lines and the save it started from, as a scenario.
+- [ ] A debug page in F1 (`debug_menu = 1`): live counters and the debug switches that are environment variables now.
+- [ ] Batches of scenarios (`tools/scenario.py --suite`) with a report against the last baseline, run before a release.
+
+**0.6.0:** handheld profiles with testers' numbers on at least two devices, the mod manager with Switch-layout mods and
+working code patches, the bug report, repro recording and scenario batches, and no known crash left without a
+diagnosis.
 
 ## Later
 

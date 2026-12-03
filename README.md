@@ -97,7 +97,19 @@ Earlier releases: 0.4.0 fixed the Snow World and Glacier device loss on NVIDIA a
 0.4.1 added the FSR 3.1 and FSR 4 upscalers, frame generation, CRT and window filters, and Polish. 0.4.2 cut
 stalls in heavy scenes, on first runs and on CPUs with few threads.
 
-RecompLauncher on Linux and macOS: [docs/recomp-launcher.md](docs/recomp-launcher.md). Progress, day by day: [docs/devlog.md](docs/devlog.md). Last updated: 30 November 2026.
+**Next: 0.6.0.** The next large release is about four things:
+- Handhelds: device profiles for the Steam Deck, ROG Ally and Ally X, Legion Go and Go S, MSI Claw and similar
+  machines, picked automatically, with settings and a menu that fit a small screen.
+- Mods: a mod manager in F1 (enable, disable and order mods, see conflicts), mods in the layout Switch emulators use
+  (`romfs/`, `exefs/`, zip), and code patches (`.pchtxt`, IPS) applied when setup builds the game.
+- Debugging and testing: a one-click bug report zip, recording a whole repro (input, waits and save), a debug page in
+  F1, and batches of scripted runs that compare builds.
+- The open crashes and slowdowns, alongside.
+
+Progress: [roadmap #10](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10). If you own a handheld, the
+[tester guide](docs/tester-guide.md) says what to measure.
+
+RecompLauncher on Linux and macOS: [docs/recomp-launcher.md](docs/recomp-launcher.md). Progress, day by day: [docs/devlog.md](docs/devlog.md). Last updated: 3 December 2026.
 
 | Phase | | State |
 | --- | --- | --- |
@@ -113,7 +125,7 @@ RecompLauncher on Linux and macOS: [docs/recomp-launcher.md](docs/recomp-launche
 | F9 Platforms | 🚧 | Linux and macOS preview packages, RecompLauncher, audio and DLC. |
 
 The plan, phase by phase: [docs/bananza-plan.md](docs/bananza-plan.md). What is open right now:
-[Roadmap to playable](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
+[Roadmap](https://github.com/Lucas-blip-png/dkb-pc-recomp/issues/10).
 
 ## How it works
 
@@ -178,7 +190,8 @@ lifter and renderer work; its progress bar is on both pages. A tip pays for time
 source here.
 
 Help that costs nothing counts as much:
-- Test on hardware we don't have (AMD and Intel GPUs, handhelds, 4-thread CPUs) and post the numbers in #3 or on Discord.
+- Test on hardware we don't have (AMD and Intel GPUs, 4-thread CPUs, and handhelds such as the Steam Deck, ROG Ally,
+  Legion Go or MSI Claw: [docs/tester-guide.md](docs/tester-guide.md)) and post the numbers in #3 or on Discord.
 - When something breaks, attach `logs/dkb.log`; for a bug at one spot, your `profile/save` folder (zipped) and an input
   recording (`input_record` in `dkb.ini`) let us replay it here.
 - Star the repository and share it with people who know GPUs, ARM64 or the Switch.
