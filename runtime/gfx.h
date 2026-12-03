@@ -230,7 +230,16 @@ typedef struct {
     uint64_t (*replayed_submits)(void);
 } GfxBackend;
 extern const GfxBackend gfx_null_backend, gfx_vulkan_backend;
-#ifdef __APPLE__
+// DKB_METAL4: this build has the Metal back end (mtl_*.m), which needs the macOS 26 SDK's Metal 4 headers (Xcode 26).
+// A build made with an older SDK leaves those files empty and runs on Vulkan (MoltenVK) only. -DDKB_METAL4=0 forces it.
+#if defined(__APPLE__) && !defined(DKB_METAL4)
+#if __has_include(<Metal/MTL4CommandQueue.h>)
+#define DKB_METAL4 1
+#else
+#define DKB_METAL4 0
+#endif
+#endif
+#if defined(__APPLE__) && DKB_METAL4
 extern const GfxBackend gfx_metal_backend;                 // mtl_backend.m; macOS 26 (Metal 4) and later
 #endif
 const GfxBackend *gfx_backend(void);                       // DKB_GPU=null|vulkan|metal (default vulkan; metal: macOS)

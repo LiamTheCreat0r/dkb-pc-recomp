@@ -3,6 +3,9 @@
 // this file turns that VkFormat into Metal's. The Vulkan names are only labels here: no Vulkan device is involved, and
 // without one the shared table makes no device-dependent substitution. ASTC stays ASTC (TexVkFormat.ideal): every
 // Apple silicon GPU samples it, as it samples BC.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Metal/Metal.h>
 
 #include "mtl_int.h"
@@ -191,3 +194,5 @@ MTLVertexFormat mtl_vertex_format(VkFormat f) {
     default: return MTLVertexFormatInvalid;
     }
 }
+
+#endif   // DKB_METAL4

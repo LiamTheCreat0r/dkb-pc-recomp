@@ -9,6 +9,9 @@
 // after its textures, so the ids follow the reflection. The byte offset of each id is read back from the struct
 // SPIRV-Cross wrote (msl_layout below) rather than assumed, and that struct also says where the buffer-size list goes
 // when the stage reads a storage buffer's length.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -430,3 +433,5 @@ void mtl_shader_counts(uint64_t *built, uint64_t *failed) {
     *built = n_built, *failed = n_failed;
     plat_mutex_unlock(&tab_lock);
 }
+
+#endif   // DKB_METAL4

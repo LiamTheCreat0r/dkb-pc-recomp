@@ -5,6 +5,9 @@
 // by the colour, alpha blending as imgui_impl_vulkan.cpp sets it), the lists' vertices and indices copied into a
 // buffer of the present's allocator slot (indices widened to 32 bits), and one indexed draw per command, clipped by its
 // scissor.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Metal/Metal.h>
 
 #include <string.h>
@@ -166,3 +169,5 @@ void mtl_menu_draw(id<MTL4RenderCommandEncoder> enc, int slot) {
     }
     menu_overlay_drawn(t0);
 }
+
+#endif   // DKB_METAL4

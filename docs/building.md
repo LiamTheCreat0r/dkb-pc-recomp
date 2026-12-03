@@ -255,7 +255,9 @@ reconstruction and sharpening. `DKB_MVK_UPSCALE_BLIT=0`runs the shaders instead.
 
 Metal back end (in progress, issue 151): `DKB_GPU=metal` selects a native Metal 4 back end (`runtime/mtl_*.m`,
 Objective-C with ARC, built on macOS only and linked with Metal, QuartzCore and Foundation). It needs macOS 26 or later
-on Apple silicon and ends the process with a message otherwise. It replays the game's command stream into Metal 4
+on Apple silicon and ends the process with a message otherwise. Building it needs the macOS 26 SDK (Xcode 26 or its
+command line tools): with an older SDK the `mtl_*.m` files compile empty (`DKB_METAL4` in `gfx.h`), the game runs on
+MoltenVK, and `DKB_GPU=metal` says why it cannot start. It replays the game's command stream into Metal 4
 command buffers on a thread of its own (`mtl_exec.m`, which reads the stream as the Vulkan replay does; `mtl_backend.m`
 queues the game's submissions for it, `DKB_REPLAY_ASYNC=0` replays on the submitting thread), and commits a long
 submission in pieces so the GPU starts on it while the rest is replayed. It keeps the pools as Metal buffers over the

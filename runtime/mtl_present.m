@@ -13,6 +13,9 @@
 // which starts the window at its first present, takes a drawable, records and commits. g_ml guards the present state
 // (the layer, the frame counter, the command buffers); window_start and exit_release also run under gfx_window.c's
 // start lock. Every Cocoa call on the layer goes to the window thread (wsys_on_window), as SDL's other video calls do.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Foundation/Foundation.h>
@@ -453,3 +456,5 @@ int mtl_device_text(char *buf, size_t n) {
                      g_dev.name.UTF8String, g_dev.recommendedMaxWorkingSetSize / 1073741824.0, os.UTF8String);
     return k > 0 && (size_t)k < n;
 }
+
+#endif   // DKB_METAL4

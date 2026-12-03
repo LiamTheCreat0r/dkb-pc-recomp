@@ -10,6 +10,9 @@
 // pipelines hold the vertex layout with its strides and instance step rates, and no depth or stencil format; culling,
 // winding, fill mode, depth clamp and bias, viewports, scissors, stencil references and the blend colour are
 // encoder state (mtl_exec.m).
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -440,3 +443,5 @@ void mtl_pipeline_counts(uint64_t *rbuilt, uint64_t *rfailed, uint64_t *cbuilt, 
     *rbuilt = n_rbuilt, *rfailed = n_rfailed, *cbuilt = n_cbuilt, *cfailed = n_cfailed;
     plat_mutex_unlock(&rlock);
 }
+
+#endif   // DKB_METAL4

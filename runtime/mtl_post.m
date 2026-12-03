@@ -12,6 +12,9 @@
 // The intermediate textures are shared by the present's slots, as on Vulkan: every compute encoder of the present
 // begins with a queue barrier, so a frame's writes come after the previous frame's reads. A texture replaced at a new
 // size is kept until its slot comes round again (present_frame waited for that slot's previous present).
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Metal/Metal.h>
 
 #include <spirv_cross/spirv_cross_c.h>
@@ -351,3 +354,5 @@ id<MTLTexture> mtl_post_record(id<MTL4CommandBuffer> cb, int slot, id<MTLTexture
     memcpy(rect, r, sizeof r);
     return cur;
 }
+
+#endif   // DKB_METAL4

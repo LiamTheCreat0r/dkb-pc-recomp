@@ -678,6 +678,11 @@ int main(int argc, char **argv) {
         rt_logf("DKB_GPU=metal is macOS only\n");
         return 2;
     }
+#elif !DKB_METAL4
+    if (cfg.gpu && !strcmp(cfg.gpu, "metal")) {   // built with an SDK older than macOS 26: mtl_*.m are empty (gfx.h)
+        rt_logf("DKB_GPU=metal needs a build made with the macOS 26 SDK (Xcode 26); this one runs on Vulkan (MoltenVK)\n");
+        return 2;
+    }
 #endif
     const char *mode = NULL;
     for (int i = 1; i < argc; i++) {

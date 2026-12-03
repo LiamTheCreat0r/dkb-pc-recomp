@@ -10,6 +10,9 @@
 // stays inside pages the host has mapped. A wrap happens at the pool's first GPU use, as vk_memory.c's lazy imports
 // do: Bananza makes about 400 pools and the GPU uses a few dozen. Buffers of released pools are kept until the
 // presents after them have finished (mtl_memory_frame), since a submission may still read them.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -258,3 +261,5 @@ void *mtl_mem_host(uint64_t addr, uint64_t size) {
     if (!mtl_mem_resolve(addr, size, &r) || r.short_) return NULL;
     return r.host;
 }
+
+#endif   // DKB_METAL4

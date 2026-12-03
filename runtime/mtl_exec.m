@@ -13,6 +13,9 @@
 // per-submission ring of shared memory. Clears are load actions of the next pass. Events and counter reports are
 // written by the CPU once the GPU reports the command buffer done (the Vulkan replay's completion callbacks), and the
 // submission's fence is reached after them.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -2454,3 +2457,5 @@ id<MTLTexture> mtl_exec_present_copy(id<MTLTexture> src) {
     plat_mutex_unlock(&g_lock);
     return dst;
 }
+
+#endif   // DKB_METAL4

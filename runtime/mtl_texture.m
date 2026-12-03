@@ -8,6 +8,9 @@
 // its command buffer before the draw that samples the texture (mtl_texture_flush). A texture in GPU-only storage (the
 // game's render targets) has no upload. As in vk_texture.c (after MacNativeGames hle_nvn.c), a slot whose texture was
 // finalized follows the live texture at the same storage, preferring one that differs only in its swizzle.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -896,3 +899,5 @@ void mtl_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t
     }
     if (!to_linear && t->mem) mtl_texture_guest_written((uintptr_t)t->mem, L.size);
 }
+
+#endif   // DKB_METAL4

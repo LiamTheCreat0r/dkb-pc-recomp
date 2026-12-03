@@ -32,7 +32,7 @@ const GfxBackend *gfx_backend(void) {
     if (b) return b;
     const char *gpu = rt_config()->gpu;
     b = gpu && !strcmp(gpu, "null") ? &gfx_null_backend : &gfx_vulkan_backend;
-#ifdef __APPLE__
+#if defined(__APPLE__) && DKB_METAL4
     if (gpu && !strcmp(gpu, "metal")) b = &gfx_metal_backend;
 #endif
     __atomic_store_n(&chosen, b, __ATOMIC_RELEASE);

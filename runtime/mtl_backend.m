@@ -10,6 +10,9 @@
 // submission it was handed out for, and covers both the replay and the GPU. The game runs at most one frame ahead:
 // queueing present N waits until the replay thread handled present N-1. The calls that read or free what queued work
 // may use (pool finalize and mapping, texel reads and writes, finish, the exit) wait for the queue first.
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 
 #include <stdlib.h>
@@ -265,3 +268,5 @@ const GfxBackend gfx_metal_backend = {
     .replay_async = mtl_replay_async,
     .replayed_submits = mtl_replayed_submits,
 };
+
+#endif   // DKB_METAL4

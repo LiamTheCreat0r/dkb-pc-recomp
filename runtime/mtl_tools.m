@@ -9,6 +9,9 @@
 // threads build every recorded pipeline and compute shader while the title screen runs, so play does not stop at the
 // first sight of a material to translate and compile its shaders. A draw that needs a pipeline still being built
 // builds it itself (mtl_pipeline_graphics keeps the first of two racing builds).
+#include "gfx.h"   // DKB_METAL4
+#if DKB_METAL4    // the macOS 26 SDK's Metal 4; an older SDK builds this file empty
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -313,3 +316,5 @@ int mtl_shader_tool(int tool) {
     rt_logf("--prepare-shaders and --translate-shaders do not depend on the back end: run them without DKB_GPU=metal\n");
     return 1;
 }
+
+#endif   // DKB_METAL4
