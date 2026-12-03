@@ -143,6 +143,7 @@ flowchart LR
 
 The longer version is in [docs/architecture.md](docs/architecture.md) (shared with TotK Recomp) and
 [docs/bananza-shaders.md](docs/bananza-shaders.md) (the NVN 2 shader work).
+Mods: [docs/mods.md](docs/mods.md).
 
 ## How to help
 

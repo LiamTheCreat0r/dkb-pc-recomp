@@ -457,6 +457,11 @@
 # Folder with RomFS mod files that replace or add game files (docs/dkb-testing.md, "Mods"). Default: the mods folder next
 # to dkb.exe; 0 turns mods off.
 # romfs_mods =
+# The mods in that folder (docs/mods.md): folder names, comma-separated. mods_order lists them highest priority first (the
+# rest follow alphabetically, loose files last); mods_disabled names the ones that stay off. The menu's Mods tab (F1) writes
+# both. Default: unset, every mod on, in alphabetical order.
+# mods_order =
+# mods_disabled =
 # The extracted RomFS folder the game reads in place of romfs/romfs.bin. The setup writes it when "Use the RomFS where it
 # is" is ticked (--romfs-in-place); the folder must then stay where it is. Default: unset, the packed romfs.bin.
 # romfs_dir =

@@ -34,6 +34,7 @@
 #include "host.h"
 #include "input.h"
 #include "input_map.h"
+#include "mods.h"
 #include "mods_scan.h"
 #include "romfs_config.h"
 #include "romfs_path.h"
@@ -246,21 +247,29 @@ static void overlay_push(uint64_t i, uint64_t size, const char *file, const char
 // A folder of loose files (no manifest.tsv): see the comment at the top of the file.
 typedef struct { size_t replace, add; } LooseScan;
 
+// The index row of RomFS path name, UINT64_MAX when the RomFS lacks it. Windows lists the case on disk: a RomFS path that
+// differs only in case is that file (logged with log).
+static uint64_t find_known(const char *name, int log) {
+    uint64_t i = lower(name);
+    if (i < file_count && !strcmp(entry_name(entry(i)), name)) return i;
+    for (uint64_t k = 0; k < file_count; k++)
+        if (!strcasecmp(entry_name(entry(k)), name)) {
+            if (log) rt_log("RomFS mods: %s matches %s in another case; using the RomFS's", name, entry_name(entry(k)));
+            return k;
+        }
+    return UINT64_MAX;
+}
+
 static int loose_file(const char *name, const char *file, uint64_t size, void *ctx) {
     LooseScan *s = ctx;
+    (void)size;   // the open below reads the size
     if (!romfs_path_valid_relative(name)) {
         rt_log("RomFS mods: skipped %s (not a valid RomFS path)", file);
         return 1;
     }
-    uint64_t i = lower(name);
-    int known = i < file_count && !strcmp(entry_name(entry(i)), name);
-    if (!known) {   // Windows lists the case on disk: a RomFS path that differs only in case is that file
-        for (uint64_t k = 0; k < file_count && !known; k++)
-            if (!strcasecmp(entry_name(entry(k)), name)) {
-                rt_log("RomFS mods: %s matches %s in another case; using the RomFS's", name, entry_name(entry(k)));
-                i = k, name = entry_name(entry(k)), known = 1;
-            }
-    }
+    uint64_t i = find_known(name, 1);
+    int known = i != UINT64_MAX;
+    if (known) name = entry_name(entry(i));
     PlatFile *f = open_read(file);
     if (!f) {
         rt_log("RomFS mods: skipped %s (cannot open it)", file);
@@ -268,17 +277,69 @@ static int loose_file(const char *name, const char *file, uint64_t size, void *c
     }
     Identity id = identity_of(f);
     plat_file_close(f);
-    overlay_push(known ? i : ADDED, id.size, file, name, id, 1);
+    overlay_push(known ? i : ADDED, id.size, file, name, id, 1);   // name: the RomFS's own spelling when known
     if (known) s->replace++;
     else s->add++;
-    if (s->replace + s->add <= 16) rt_log("RomFS mods: %s (%llu bytes) %s", name, (unsigned long long)size,
+    if (s->replace + s->add <= 16) rt_log("RomFS mods: %s (%llu bytes) %s", name, (unsigned long long)id.size,
                                           known ? "replaces the original" : "is added");
+    return 1;
+}
+
+// The mods root (DKB_ROMFS_MODS, else "mods" beside the executable); NULL when switched off ("0") or unknown.
+static const char *mods_root;
+
+static const char *mods_dir(void) {
+    static char def[PLAT_PATH_MAX + 8];
+    const char *dir = cfg_get("DKB_ROMFS_MODS"), *cut;
+    if (!dir || !*dir) {   // unset: the mods folder next to the executable
+        int len = plat_exe_path(def, PLAT_PATH_MAX);
+        if (len <= 0 || len >= PLAT_PATH_MAX || !(cut = plat_last_sep(def))) return NULL;
+        strcpy((char *)cut, "/mods");
+        dir = def;
+    }
+    return strcmp(dir, "0") ? dir : NULL;
+}
+
+static int hook_romfs_dir(const char *name, void *ctx) {
+    (void)ctx;
+    char p[300];
+    snprintf(p, sizeof p, "%s/", name);
+    uint64_t i = lower(p);
+    return i < file_count && !strncmp(entry_name(entry(i)), p, strlen(p));
+}
+
+static int hook_known(const char *rel, void *ctx) {
+    (void)ctx;
+    return find_known(rel, 0) != UINT64_MAX;
+}
+
+int romfs_mods_scan(ModList *out, int log) {
+    static const ModsHooks hooks = {hook_romfs_dir, hook_known, NULL};
+    const char *dir = mods_dir();
+    memset(out, 0, sizeof *out);
+    if (!dir || !index_bytes) return 0;
+    return mods_scan(dir, cfg_get("DKB_MODS_ORDER"), cfg_get("DKB_MODS_DISABLED"), &hooks, log, out);
+}
+
+int romfs_mods_dir(char *out, size_t cap) {
+    const char *dir = mods_dir();
+    return dir && snprintf(out, cap, "%s", dir) < (int)cap;
+}
+
+// The mods root is managed (mods.c): folders are mods, in priority order. Any other loose folder is flat.
+static int mods_load_managed(LooseScan *s) {
+    ModList l;
+    if (!romfs_mods_scan(&l, 1)) return 0;
+    for (size_t k = 0; k < l.n; k++)
+        for (size_t i = 0; l.mod[k].enabled && i < l.mod[k].nfile; i++)
+            if (l.mod[k].file[i].winner) loose_file(l.mod[k].file[i].rel, l.mod[k].file[i].full, l.mod[k].file[i].size, s);
+    mods_free(&l);
     return 1;
 }
 
 static void overlay_load_loose(const char *dir) {
     LooseScan s = {0, 0};
-    if (!mods_walk(dir, loose_file, &s)) {
+    if (!(mods_root && !strcmp(dir, mods_root) ? mods_load_managed(&s) : mods_walk(dir, loose_file, &s))) {
         rt_log("RomFS mods: none (%s)", dir);
         return;
     }
@@ -667,15 +728,7 @@ static void overlay_init(void) {
         def[strlen(def) - strlen("/manifest.tsv")] = 0;
         patches = def;
     }
-    const char *mods = cfg_get("DKB_ROMFS_MODS");
-    char mods_def[PLAT_PATH_MAX + 8], *cut;
-    if (!mods || !*mods) {   // unset: the mods folder next to the executable
-        int len = plat_exe_path(mods_def, PLAT_PATH_MAX);
-        if (len > 0 && len < PLAT_PATH_MAX && (cut = plat_last_sep(mods_def))) {
-            strcpy(cut, "/mods");
-            mods = mods_def;
-        }
-    }
+    const char *mods = mods_root = mods_dir();
     const char *dirs[2] = {patches, mods};
     for (int i = 0; i < 2; i++)
         if (dirs[i] && *dirs[i] && strcmp(dirs[i], "0")) overlay_load(dirs[i], 0);

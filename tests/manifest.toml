@@ -729,6 +729,12 @@ area = "os"
 cmd = ["{python}", "tests/report_test.py", "--cc", "{cc}"]
 
 [[test]]
+name = "mods"
+tier = 1
+area = "os"
+cmd = ["{python}", "tests/mods_test.py", "--cc", "{cc}"]
+
+[[test]]
 name = "cfg-profile"
 tier = 1
 area = "os"

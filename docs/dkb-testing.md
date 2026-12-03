@@ -454,13 +454,8 @@ deltas).
 
 ## Mods
 
-Loose replacement files go in a `mods` folder next to `dkb.exe`; no manifest is needed. A file's path below `mods`
-is its RomFS path (`mods/Sound/Resource/Foo.bwav` replaces `Sound/Resource/Foo.bwav`), so the folders mirror the RomFS
-root. A path the RomFS has is replaced, one it lacks is added. Compressed files (`.zs` and the like) must keep the
-game's own format. The files are not checked against anything: a mod that breaks the game is the mod's problem. The
-log shows `RomFS mods: N files from ... (R replace, A add)`. `DKB_ROMFS_MODS` (`romfs_mods` in `dkb.ini`) names
-another folder, and `DKB_ROMFS_MODS=0` turns mods off. A folder with a `manifest.tsv` is still read as a checked
-overlay.
+Mods are folders in `mods` next to `dkb.exe` (`DKB_ROMFS_MODS` names another folder, `0` turns mods off); F1 > Mods
+orders and switches them. The layouts, `mod.toml`, priority and conflicts are in [mods.md](mods.md).
 
 ## Linux release checklist
 

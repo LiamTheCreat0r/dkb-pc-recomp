@@ -67,6 +67,7 @@ static bool g_held;                      // the last row's left / right has been
 static float g_bottom;                   // opt_reserve_bottom: kept free under the panes
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
 static UiTextId g_disable_note;
+static const char *g_raw_title, *g_raw_body;   // opt_text_row: the next row's title and description as given
 
 // Help belongs to the current page. Copy status text because callers can reuse their formatting buffers.
 struct Desc {
@@ -87,7 +88,7 @@ static void offer_help(ImGuiID row, bool hovered, bool focused, const char *titl
     Desc d = {};
     d.row = row;
     d.title = title;
-    d.body = menu_text(desc);
+    d.body = g_raw_body ? g_raw_body : menu_text(desc);
     bool from_env = cfg_from_env(key) != 0;
     d.restart = show_restart && !disabled && !from_env && m && !m->live;
     d.is_default = is_default && !disabled && !from_env;
@@ -197,6 +198,7 @@ struct RowView {
     const char *status = nullptr;   // optional longer description-panel status; note remains concise on the row
     bool show_restart = true;
     bool button = false; // the value is the caption of a push button drawn where a choice row has its field
+    bool click_ok = false;   // a stepper whose mouse click outside the two arrows is still a step 2
 };
 
 struct ChoiceList {
@@ -273,7 +275,7 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v,
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
         }
     }
-    const char *title = menu_text(label);
+    const char *title = g_raw_title ? g_raw_title : menu_text(label);
     offer_help(ImGui::GetItemID(), hov, foc, title, desc, key, m, disabled, v.is_default, v.status ? v.status : v.note,
                v.show_restart);
 
@@ -333,7 +335,7 @@ static int row(const char *key, UiTextId label, UiTextId desc, const RowView &v,
             float xs[] = {value_left, right - button_w};
             float mx = ImGui::GetIO().MousePos.x;
             bool mouse_click = step == 2 && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-            if (mouse_click) step = 0;
+            if (mouse_click) step = v.click_ok ? 2 : 0;
             for (int i = 0; i < 2; ++i) {
                 float x = xs[i];
                 bool hot = !off && hov && mx >= x && mx < x + button_w;
@@ -428,6 +430,16 @@ bool opt_toggle(const char *key, UiTextId label, UiTextId desc, bool inverted) {
 bool opt_button(const char *id, UiTextId label, UiTextId desc, const char *value) {
     RowView v = {value ? value : "", false, false, NULL};
     return row(id, label, desc, v) == 2;   // A or a click; left and right do nothing
+}
+
+int opt_text_row(const char *id, const char *title, const char *note, const char *body, bool on) {
+    RowView v = {menu_text(on ? UI_MENU_ON : UI_MENU_OFF), false, true, note};
+    v.click_ok = true;
+    g_raw_title = title;
+    g_raw_body = body;
+    int step = row(id, UI_MENU_ON, UI_MENU_ON, v);
+    g_raw_title = g_raw_body = nullptr;
+    return step;
 }
 
 bool opt_action(const char *id, UiTextId label, UiTextId desc, UiTextId caption, const char *note) {

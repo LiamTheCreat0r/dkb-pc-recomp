@@ -38,6 +38,7 @@ extern "C" {
 #include "cfg.h"
 #include "input.h"
 #include "input_map.h"
+#include "mods.h"
 #include "perfmon.h"
 #include "platform/platform.h"
 #include "report.h"
@@ -445,7 +446,7 @@ extern "C" void menu_vk_release(void) {
 // DKB_MENU_TEST_SET=<frame>:<key>=<value>[,<key>=<value>...][;<frame>:...]: cfg_set of each key (DKB_ prefix
 // optional) at that presented frame; changes live settings with no input, menu open or not. dkb.ini is written only by
 // the pseudo-key SAVE=1 (cfg_save, as a row change does; a failed write shows the menu's save note).
-enum { TAB_DISPLAY, TAB_GRAPHICS, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MENU, TAB_ADVANCED, TAB_COUNT };
+enum { TAB_DISPLAY, TAB_GRAPHICS, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MODS, TAB_MENU, TAB_ADVANCED, TAB_COUNT };
 enum { TEST_PAGE_FRAMES = 30, TEST_SETS = 16 };
 struct TestSet { uint64_t frame; char key[64], value[64]; };
 static struct {
@@ -1486,8 +1487,120 @@ static void header_dk(float scale, const char *version) {
     ImGui::Dummy(ImVec2(w, hh));
 }
 
+// ---- the Mods tab (mods.c): one row per mod in priority order. A or a click switches it on or off; left and right (the
+// row's arrows) move it up or down. The scan is read again each time the tab is entered and after each change; dkb.ini
+// gets mods_order and mods_disabled, which the next start reads.
+struct ModRow { char id[300], title[220], note[500], body[1000]; };
+enum { MODS_MAX = 256 };
+static ModList g_mods;
+static ModRow g_mod_rows[MODS_MAX];
+static bool g_mods_stale = true, g_mods_on;
+static int g_mods_frame = -10;
+
+static void mods_text_add(char *dst, size_t cap, const char *piece) {
+    size_t n = strlen(dst);
+    snprintf(dst + n, cap - n, "%s%s", n ? "  |  " : "", piece);
+}
+
+static void mods_rescan(void) {
+    mods_free(&g_mods);
+    g_mods_on = romfs_mods_scan(&g_mods, 0) != 0;
+    for (size_t i = 0; i < g_mods.n && i < MODS_MAX; i++) {
+        const Mod &m = g_mods.mod[i];
+        ModRow &r = g_mod_rows[i];
+        char piece[300];
+        snprintf(r.id, sizeof r.id, "##mod:%s", m.folder);
+        snprintf(r.title, sizeof r.title, "%u. %s", (unsigned)i + 1, m.loose ? menu_text(UI_MENU_MODS_LOOSE) : m.name);
+        r.note[0] = 0;
+        if (m.author[0]) snprintf(piece, sizeof piece, menu_text(UI_MENU_MODS_BY), m.author), mods_text_add(r.note, sizeof r.note, piece);
+        if (m.version[0]) mods_text_add(r.note, sizeof r.note, m.version);
+        snprintf(piece, sizeof piece, menu_text(UI_MENU_MODS_FILES), (unsigned)m.files);
+        mods_text_add(r.note, sizeof r.note, piece);
+        if (m.overridden) {
+            snprintf(piece, sizeof piece, menu_text(UI_MENU_MODS_OVERRIDDEN), (unsigned)m.overridden);
+            mods_text_add(r.note, sizeof r.note, piece);
+        }
+        if (m.has_exefs) mods_text_add(r.note, sizeof r.note, menu_text(UI_MENU_MODS_PATCHES));
+        snprintf(r.body, sizeof r.body, "%s%s", m.description, m.description[0] ? "\n\n" : "");
+        size_t n = strlen(r.body);
+        snprintf(r.body + n, sizeof r.body - n, menu_text(UI_MENU_MODS_DETAIL), (unsigned)m.replace, (unsigned)m.add,
+                 m.loose ? "mods" : m.folder, m.layout);
+    }
+    g_mods_stale = false;
+}
+
+// Writes dkb.ini's mods_order (every mod folder in the order shown, the loose mod apart) and mods_disabled.
+static void mods_write(int flip, int swap_with) {
+    char order[4096] = "", off[4096] = "";
+    int idx[MODS_MAX], n = 0;
+    for (size_t i = 0; i < g_mods.n && i < MODS_MAX; i++)
+        if (!g_mods.mod[i].loose) idx[n++] = (int)i;
+    if (swap_with >= 0) {
+        int a = flip, b = swap_with;   // positions in idx
+        int t = idx[a];
+        idx[a] = idx[b];
+        idx[b] = t;
+    }
+    for (int k = 0; k < n; k++) {
+        const Mod &m = g_mods.mod[idx[k]];
+        bool on = m.enabled;
+        if (swap_with < 0 && idx[k] == flip) on = !on;
+        snprintf(order + strlen(order), sizeof order - strlen(order), "%s%s", *order ? "," : "", m.folder);
+        if (!on) snprintf(off + strlen(off), sizeof off - strlen(off), "%s%s", *off ? "," : "", m.folder);
+    }
+    const char *keys[2] = {"DKB_MODS_ORDER", "DKB_MODS_DISABLED"}, *vals[2] = {order, off};
+    for (int k = 0; k < 2; k++) {
+        if (*vals[k]) cfg_set(keys[k], vals[k]);
+        else cfg_reset(&keys[k], 1);
+    }
+    opt_save_soon();
+    g_mods_stale = true;
+}
+
+static void tab_mods(float scale) {
+    static ActionNote open_note;
+    int frame = ImGui::GetFrameCount();
+    if (frame != g_mods_frame + 1) g_mods_stale = true;   // entered the tab
+    g_mods_frame = frame;
+    if (g_mods_stale) mods_rescan();
+    opt_begin("##mods", scale);
+    opt_text(g_mods_on ? UI_MENU_MODS_NOTE : UI_MENU_MODS_OFF, !g_mods_on);
+    if (g_mods_on && !g_mods.n) opt_text(UI_MENU_MODS_EMPTY);
+    for (size_t i = 0; i < g_mods.n && i < MODS_MAX; i++) {
+        const Mod &m = g_mods.mod[i];
+        ModRow &r = g_mod_rows[i];
+        int step = opt_text_row(r.id, r.title, r.note, r.body, m.enabled);
+        if (m.loose || !step) continue;
+        int pos = 0;   // among the folders: the loose mod is last and never moves
+        for (size_t k = 0; k < i; k++) pos += !g_mods.mod[k].loose;
+        int count = 0;
+        for (size_t k = 0; k < g_mods.n; k++) count += !g_mods.mod[k].loose;
+        if (step == 2) {
+            mods_write((int)i, -1);
+            opt_focus_key(r.id);
+        } else if (step == -1 && pos > 0) {   // up: higher priority
+            mods_write(pos, pos - 1);
+            opt_focus_key(r.id);
+        } else if (step == 1 && pos + 1 < count) {
+            mods_write(pos, pos + 1);
+            opt_focus_key(r.id);
+        }
+    }
+    if (g_mods_on &&
+        opt_button("##mods_open", UI_MENU_MODS_OPEN, UI_MENU_MODS_OPEN_DESC, action_value(open_note, UI_MENU_OPEN_LOG))) {
+        char dir[1024];
+        bool ok = romfs_mods_dir(dir, sizeof dir);
+        if (ok) {
+            plat_file_mkdir_p(dir);
+            ok = open_folder(dir);
+        }
+        if (!ok) action_done(open_note, false);
+    }
+    opt_end();
+}
+
 static const UiTextId kTabNames[TAB_COUNT] = {UI_MENU_TAB_DISPLAY, UI_MENU_TAB_GRAPHICS, UI_MENU_TAB_GAME, UI_MENU_TAB_SOUND,
-                                              UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MENU,
+                                              UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MODS, UI_MENU_TAB_MENU,
                                               UI_MENU_TAB_ADVANCED};
 static int g_tab;               // the tab shown
 static int g_tab_request = -1;  // select this tab at the next layout; -1 none
@@ -1551,6 +1664,7 @@ static void layout_menu(const MenuTarget &target, float scale, bool had_popup) {
             case TAB_SOUND: tab_sound(scale); break;
             case TAB_CONTROLS: tab_controls(scale); break;
             case TAB_AMIIBO: tab_amiibo(scale); break;
+            case TAB_MODS: tab_mods(scale); break;
             case TAB_MENU: tab_menu(scale); break;
             case TAB_ADVANCED: tab_advanced(scale); break;
             }

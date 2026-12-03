@@ -15,7 +15,7 @@ typedef enum {
     UI_MENU_FIRST,
     UI_MENU_TITLE = UI_MENU_FIRST,
     UI_MENU_TAB_DISPLAY, UI_MENU_TAB_GRAPHICS, UI_MENU_TAB_GAME, UI_MENU_TAB_SOUND, UI_MENU_TAB_CONTROLS, UI_MENU_TAB_MENU,
-    UI_MENU_TAB_ADVANCED, UI_MENU_TAB_AMIIBO,
+    UI_MENU_TAB_ADVANCED, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MODS,
     UI_MENU_CONTINUE, UI_MENU_QUIT,
     UI_MENU_ON, UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_IS_DEFAULT,
     UI_MENU_AFTER_RESTART,    // note on a setting that is read at start
@@ -210,6 +210,13 @@ typedef enum {
     UI_MENU_SAVE_REPORT, UI_MENU_SAVE_REPORT_DESC, UI_MENU_SAVE_REPORT_DONE,
     UI_MENU_ACTION_FAILED,    // beside a button whose action did not work (no clipboard, no folder)
     UI_MENU_RESET, UI_MENU_RESET_DESC, UI_MENU_RESET_CONFIRM, UI_MENU_RESET_YES, UI_MENU_RESET_NO,
+    UI_MENU_MODS_NOTE, UI_MENU_MODS_EMPTY, UI_MENU_MODS_OFF, UI_MENU_MODS_OPEN, UI_MENU_MODS_OPEN_DESC,
+    UI_MENU_MODS_LOOSE,       // the loose mod's name
+    UI_MENU_MODS_BY,          // "by %s"
+    UI_MENU_MODS_FILES,       // "%u files"
+    UI_MENU_MODS_OVERRIDDEN,  // "%u overridden by higher mods"
+    UI_MENU_MODS_PATCHES,     // "code patches need setup"
+    UI_MENU_MODS_DETAIL,      // "%u replace, %u add. Folder: %s (%s layout)."
 
     // Performance overlay
     UI_MENU_OV_FPS, UI_MENU_OV_FPS_FG, UI_MENU_OV_FRAME_MS, UI_MENU_OV_GAME_PCT, UI_MENU_OV_MAX_MS,

@@ -63,6 +63,11 @@ bool opt_action(const char *id, UiTextId label, UiTextId desc, UiTextId caption,
 bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId desc, float step = 1,
                 const char *fmt = "%g", const char *note = nullptr);
 
+// A row of text the caller builds (the mods page), a stepper whose arrows are left and right: returns 2 (A or a click
+// elsewhere on the row), -1 (left), +1 (right) or 0. on: the value shown, On or Off. title, note and body must stay valid
+// until opt_end.
+int opt_text_row(const char *id, const char *title, const char *note, const char *body, bool on);
+
 // Informational binding-style row: focusable for navigation/help, never rebinds or clears.
 void opt_shortcut_row(const char *id, UiTextId title, UiTextId desc, const char *key_hint,
                       const char *const *buttons, int count);
