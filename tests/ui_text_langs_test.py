@@ -32,9 +32,9 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     for opt in ('-O0', '-O2'):
         exe = args.out / f'ui-text-langs-{opt[1:]}.exe'
-        # -Wno-initializer-overrides: the English and Russian rows of ui_text.c give UI_MENU_SUPPORT twice, the later
-        # (Chinese) text winning, which Clang reports. That is the catalog's own matter, not this test's.
-        subprocess.run([args.cc, '-std=gnu11', opt, '-Wall', '-Wextra', '-Werror', '-Wno-initializer-overrides',
+        # -Werror keeps Clang's initializer-overrides warning fatal: an id given twice in one language's table shows the
+        # later text (a pasted Chinese support line once replaced the English and Russian ones).
+        subprocess.run([args.cc, '-std=gnu11', opt, '-Wall', '-Wextra', '-Werror',
                         '-I', str(ROOT / 'runtime'), str(ROOT / 'runtime/ui_text.c'),
                         str(ROOT / 'tests/ui_text_langs_test.c'), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True, timeout=20)

@@ -211,6 +211,11 @@ void perf_count(int kind) {
     if (__atomic_load_n(&perf_on, __ATOMIC_RELAXED)) plat_inc64(&counts[kind]);
 }
 
+void perf_debug_totals(uint64_t *draws, int64_t *pipes_built) {
+    *draws = __atomic_load_n(&replay_tot[0], __ATOMIC_RELAXED);
+    *pipes_built = __atomic_load_n(&counts[PERF_CNT_PIPE_BUILT], __ATOMIC_RELAXED);
+}
+
 // ---- Frame-time summary, always on: every 60 s of play and at exit one line of frame count, mean fps, 1% low and the
 // frames over 25/50/100 ms, then the worst frames of the period with the render thread's waits in them. Per frame: a
 // histogram increment, the compare against the worst list, a memset of the wait array. No allocation.

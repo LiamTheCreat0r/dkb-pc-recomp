@@ -1255,6 +1255,9 @@ static void dg_sample(RtThread *t) {
 // pending preempt requests. A hang then leaves in the log what each thread was doing, which a hung process killed from
 // outside does not. The dump only reads under the scheduler lock, and reports a lock it cannot get within 200 ms.
 static volatile uint64_t g_stall_last_ns, g_stall_last_frame;
+static volatile uint32_t g_stall_n;   // stalls the watchdog has reported (the menu's Debug tab)
+
+uint32_t kern_stall_count(void) { return __atomic_load_n(&g_stall_n, __ATOMIC_RELAXED); }
 
 static void stall_line(const char *what, const RtThread *t) {
     const Cpu *c = t->cur;
@@ -1403,6 +1406,7 @@ static void stall_main(void *arg) {
             continue;
         }
         if (next && now < next) continue;
+        if (!next) __atomic_add_fetch(&g_stall_n, 1, __ATOMIC_RELAXED);   // a new stall, not a repeat of the dump
         stall_dump(now - last);
         next = now + 10000000000ull;
     }

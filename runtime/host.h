@@ -70,6 +70,11 @@ enum { PERF_CNT_PIPE_ASYNC, PERF_CNT_PIPE_SKIP, PERF_CNT_TEX_UP, PERF_CNT_TEX_RE
        PERF_CNT_PIPE_WAIT, PERF_CNT_ONESHOT_WAIT, PERF_CNT_PIPE_BUILT, PERF_CNT_TEX_NEW, PERF_CNT_TEX_ALIAS,
        PERF_CNT_WB, PERF_CNT_WB_SKIP, PERF_CNT_N };
 void perf_count(int kind);
+// The Debug tab's totals (ui/menu.cpp): draws recorded by the replay and graphics pipelines built, running since the
+// overlay's counting started (the tab turns it on); pipeline jobs queued or running; stalls the watchdog reported.
+void perf_debug_totals(uint64_t *draws, int64_t *pipes_built);
+uint32_t vk_pipeline_inflight(void);   // vk_pipeline.c
+uint32_t kern_stall_count(void);       // kernel.c
 // DKB_TRACE=perf: a contended acquire of one of the replay's shared locks waited ns (callers time only after a failed
 // try). The perf line counts the waits over 100 us per lock and the longest: slices of parallel passes stalled for
 // milliseconds now and then, and a lock held by another thread is one cause.

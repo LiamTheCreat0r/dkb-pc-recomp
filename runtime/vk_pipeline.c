@@ -2302,6 +2302,8 @@ static struct {
     PlatCond idle;           // with P.lock: no job queued or running
 } A = {.idle = PLAT_COND_INIT};
 
+uint32_t vk_pipeline_inflight(void) { return __atomic_load_n(&A.inflight, __ATOMIC_RELAXED); }
+
 // ---- pipeline keys (pipeline-keys.bin next to the pipeline cache)
 // Every graphics pipeline built in a game run appends a KeyRec: the VkPipeState it was built from with the shader
 // pointers zeroed and the shaders named by their gfx_shader input ids instead, which do not depend on the translator,

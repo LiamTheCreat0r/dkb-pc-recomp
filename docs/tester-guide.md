@@ -63,6 +63,8 @@ The line `vk: using gpu N: <name>` says which one ran.
    `vk caps:` (GPU, driver, features and the fallbacks taken), `vk: gpu`, `validation` and `gfx_shader:`.
 2. GPU model, driver version, CPU, RAM, and whether it is a laptop. Copy system info in the settings menu's Advanced
    tab (F1) puts these and your changed settings on the clipboard. Say which game update you ran.
+   If a developer asks for live numbers, set `debug_menu = 1` in `dkb.ini` (or `DKB_DEBUG_MENU=1`): F1 then has a
+   Debug tab with frame, pipeline, VRAM and stall counters and a Save bug report button.
 3. What you saw: how far it got (menu, loading, field), roughly how smooth it ran, and screenshots of anything wrong
    (black or missing areas, flickering, wrong colours, missing grass). Win+Shift+S is fine.
 4. If it crashed or hung: what you were doing. The log of that run ends with the crash report, so send it whole.
